@@ -1,15 +1,18 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import type { Bootstrap, Snapshot } from "./model";
 
-export type View =
-  | "queue"
-  | "new"
-  | "software"
-  | "settings";
-type Message = { id: number; text: string; kind: "error" | "success" | "info" };
-interface State {
+export type View = "queue" | "new" | "software" | "settings";
+
+export type Message = {
+  id: number;
+  text: string;
+  kind: "error" | "success" | "info";
+  restartRequired?: boolean;
+};
+
+export interface WorkspaceState {
   info: Bootstrap | null;
   snapshot: Snapshot | null;
   error: string | null;
@@ -17,7 +20,8 @@ interface State {
   view: View;
   connected: boolean;
 }
-let state: State = {
+
+let state: WorkspaceState = {
   info: null,
   snapshot: null,
   error: null,
@@ -25,21 +29,71 @@ let state: State = {
   view: "queue",
   connected: false,
 };
+
 const listeners = new Set<() => void>();
-function update(next: Partial<State>) {
+
+function update(next: Partial<WorkspaceState>) {
   state = { ...state, ...next };
   listeners.forEach((fn) => fn());
 }
+
+function subscribe(fn: () => void) {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+export function shallowEqual<T>(a: T, b: T): boolean {
+  if (Object.is(a, b)) return true;
+  if (
+    typeof a !== "object" ||
+    a === null ||
+    typeof b !== "object" ||
+    b === null
+  )
+    return false;
+  const keysA = Object.keys(a as Record<string, unknown>);
+  const keysB = Object.keys(b as Record<string, unknown>);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (
+      !Object.prototype.hasOwnProperty.call(b, key) ||
+      !Object.is(
+        (a as Record<string, unknown>)[key],
+        (b as Record<string, unknown>)[key],
+      )
+    )
+      return false;
+  }
+  return true;
+}
+
 export const useWorkspace = () =>
-  useSyncExternalStore(
-    (fn) => {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-    () => state,
-  );
+  useSyncExternalStore(subscribe, () => state);
+
+/** 切片订阅：仅当选中字段在 equal 意义下变化时才触发组件重渲染，避免 4 Hz 进度推送波及隐藏页面。 */
+export function useWorkspaceSelector<T>(
+  selector: (workspace: WorkspaceState) => T,
+  equal: (previous: T, next: T) => boolean = shallowEqual,
+): T {
+  const cached = useRef<{ initialized: boolean; value: T }>({
+    initialized: false,
+    value: undefined as T,
+  });
+  return useSyncExternalStore(subscribe, () => {
+    const next = selector(state);
+    if (cached.current.initialized && equal(cached.current.value, next)) {
+      return cached.current.value;
+    }
+    cached.current = { initialized: true, value: next };
+    return next;
+  });
+}
+
 const navigationBlocks = new Set<symbol>();
 let pendingView: View | null = null;
+
 export function navigate(view: View) {
   if (navigationBlocks.size) {
     pendingView = view;
@@ -47,6 +101,7 @@ export function navigate(view: View) {
   }
   if (state.view !== view) update({ view });
 }
+
 export function blockNavigation() {
   const token = Symbol();
   navigationBlocks.add(token);
@@ -59,14 +114,49 @@ export function blockNavigation() {
     }
   };
 }
-export const notify = (text: string, kind: Message["kind"] = "info") =>
-  update({ message: { id: Date.now(), text, kind } });
-export const dismissMessage = () => update({ message: null });
-export function acceptSnapshot(snapshot: Snapshot) {
-  // 初始请求和推送可能交错，旧修订不能覆盖较新的下载状态。
-  if (!state.snapshot || snapshot.revision >= state.snapshot.revision)
-    update({ snapshot });
+
+function isFatalRestartMessage(text: string) {
+  return /服务已停止|迁移未完成|保存进度失败/.test(text);
 }
+
+export const notify = (
+  text: string,
+  kind: Message["kind"] = "info",
+  restartRequired?: boolean,
+) =>
+  update({
+    message: {
+      id: Date.now(),
+      text,
+      kind,
+      restartRequired:
+        restartRequired ?? (kind === "error" && isFatalRestartMessage(text)),
+    },
+  });
+
+export const dismissMessage = () => update({ message: null });
+
+export function acceptSnapshot(snapshot: Snapshot) {
+  // 初始请求和推送可能交错，旧修订或重复修订不覆盖当前状态，避免无效广播。
+  if (!state.snapshot || snapshot.revision > state.snapshot.revision) {
+    update({ snapshot });
+  }
+}
+
+/** 仅用于测试重置外部 store。 */
+export function resetWorkspaceForTests() {
+  state = {
+    info: null,
+    snapshot: null,
+    error: null,
+    message: null,
+    view: "queue",
+    connected: false,
+  };
+  navigationBlocks.clear();
+  pendingView = null;
+}
+
 export async function request<T = unknown>(
   type: string,
   args: Record<string, unknown> = {},
@@ -90,6 +180,7 @@ export async function request<T = unknown>(
     acceptSnapshot(nested);
   return value;
 }
+
 export async function connect(signal: AbortSignal) {
   if (!isTauri()) {
     update({
@@ -122,10 +213,15 @@ export async function connect(signal: AbortSignal) {
       ),
     );
     if (signal.aborted) return dispose;
-    const info = await request<Bootstrap>("bootstrap");
+    const info = await invoke<Bootstrap>("dispatch", {
+      request: { type: "bootstrap" },
+    });
     if (signal.aborted) return dispose;
-    acceptSnapshot(info.snapshot);
-    update({ info, connected: true, error: null });
+    const nextSnapshot =
+      !state.snapshot || info.snapshot.revision > state.snapshot.revision
+        ? info.snapshot
+        : state.snapshot;
+    update({ info, snapshot: nextSnapshot, connected: true, error: null });
   } catch (error) {
     dispose();
     if (!signal.aborted) update({ error: String(error), connected: false });

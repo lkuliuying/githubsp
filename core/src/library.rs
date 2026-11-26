@@ -155,7 +155,7 @@ impl Library {
                 }
                 if let Err(error) = library.run(Some(due), false).await {
                     if error.kind != ErrorKind::Cancelled {
-                        eprintln!("收藏检查未完成：{error}");
+                        crate::logging::warn(&format!("收藏检查未完成：{error}"));
                     }
                 }
             }
@@ -471,7 +471,7 @@ impl Library {
             .api_status(self.catalog.api_status().await)
             .await?;
         if let Some(error) = first_error {
-            eprintln!("部分收藏检查失败：{error}");
+            crate::logging::warn(&format!("部分收藏检查失败：{error}"));
         }
         self.manager.snapshot().await
     }

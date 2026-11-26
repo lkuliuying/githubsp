@@ -26,27 +26,8 @@ import { buildProjects, type SoftwareProject } from "@/lib/software";
 import { RailCard, Sparkline, useSpeedSamples } from "@/components/PageRail";
 import { Button } from "@/components/ui/button";
 import { useConfirm, useJob } from "@/components/common";
-import { openRepository } from "./NewDownload";
-
-type Confirm = ReturnType<typeof useConfirm>;
-
-/** 按关注规则自动选附件加入队列；选不出来时询问是否打开版本列表手动选。 */
-export async function downloadFavorite(repository: string, confirm: Confirm) {
-  try {
-    await request("favoriteDownload", { repository });
-    notify(`${repository} 已加入下载队列`, "success");
-  } catch (reason) {
-    const message = reason instanceof Error ? reason.message : String(reason);
-    if (
-      await confirm(
-        "没能自动选出附件",
-        `${message}\n\n可以打开版本列表手动选择要下载的附件。`,
-        "手动选择",
-      )
-    )
-      openRepository(repository);
-  }
-}
+import { downloadFavorite } from "@/lib/actions";
+import { openRepository } from "@/lib/navigation";
 
 /** 最近下载完成的记录（按添加时间从新到旧的第一页）。 */
 function useCompletedHistory(visible: boolean, pageSize: number) {

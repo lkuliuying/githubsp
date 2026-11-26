@@ -20,7 +20,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { navigate, notify, request, useWorkspace } from "@/lib/api";
+import { navigate, notify, request, useWorkspace, useWorkspaceSelector } from "@/lib/api";
 import {
   bytes,
   date,
@@ -40,7 +40,7 @@ import { Menu } from "@/components/Menu";
 import { Pager, clampPage, usePageSize } from "@/components/Pager";
 import { detectSource } from "@/lib/source";
 import { pasteSource } from "@/lib/pasteSource";
-import { openRepository } from "./NewDownload";
+import { openRepository } from "@/lib/navigation";
 import { Empty, ErrorBox, useConfirm, useJob } from "@/components/common";
 import { TaskProgress } from "@/components/TaskProgress";
 import { CopyButton } from "@/components/CopyButton";
@@ -792,10 +792,13 @@ export function Queue() {
 
 /** 队列顶部的快速下载：附件链接直接加入队列，仓库地址转到新建下载挑选版本。 */
 function QuickDownload() {
-  const { snapshot, connected } = useWorkspace();
+  const { lastDirectory, connected } = useWorkspaceSelector((workspace) => ({
+    lastDirectory: workspace.snapshot?.lastDirectory ?? null,
+    connected: workspace.connected,
+  }));
   const [text, setText] = useState("");
   const [directory, setDirectory] = useState<string | null>(null);
-  const target = directory ?? snapshot?.lastDirectory ?? null;
+  const target = directory ?? lastDirectory;
   const { busy, run, active } = useJob();
   const detected = detectSource(text);
   const submit = () =>

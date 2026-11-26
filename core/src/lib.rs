@@ -7,6 +7,7 @@ pub mod history;
 pub mod intake;
 pub mod library;
 pub mod limiter;
+pub mod logging;
 pub mod manager;
 pub mod model;
 pub mod network;

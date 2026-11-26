@@ -73,7 +73,7 @@ export function NoticeApp() {
       void request("hideNotice").catch((error) => notify(String(error), "error"));
     }, VISIBLE_MS);
     return () => clearTimeout(timer);
-  }, [paused, key]);
+  }, [paused, key, !!snapshot]);
   // 窗口高度跟随内容，并贴住屏幕右下角（与 Rust 创建窗口时的位置一致）。
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {

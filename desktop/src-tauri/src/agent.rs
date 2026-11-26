@@ -234,7 +234,7 @@ pub fn start(service: Arc<Service>) -> Result<(), String> {
             let next = match pipe(&name, false) {
                 Ok(next) => next,
                 Err(error) => {
-                    eprintln!("Agent 接口停止监听：{error}");
+                    crate::log::write("error", &format!("Agent 接口停止监听：{error}"));
                     break;
                 }
             };

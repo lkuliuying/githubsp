@@ -22,13 +22,12 @@ import {
   FolderPlus,
   Globe,
   Info,
-  RotateCcw,
   Search,
   SlidersHorizontal,
   X,
   type LucideIcon,
 } from "lucide-react";
-import { notify, request, useWorkspace } from "@/lib/api";
+import { notify, request, useWorkspaceSelector } from "@/lib/api";
 import {
   limitMegabytes,
   parseLimit,
@@ -41,7 +40,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/dialog";
 import { useConfirm, useJob } from "@/components/common";
-import { Markdown, openRepository } from "./NewDownload";
+import { Markdown } from "@/components/Markdown";
+import { openRepository } from "@/lib/navigation";
 import { RouteCheck } from "./Routes";
 import { setZoom, useZoom, ZOOM_LEVELS } from "@/lib/zoom";
 import {
@@ -333,14 +333,23 @@ export function hasUnsavedSettings() {
 }
 export function Settings() {
   const visible = usePageActiveRef();
-  const { info, snapshot, connected } = useWorkspace();
-  const [draft, setDraft] = useState<SettingsModel | null>(
-    snapshot?.settings ?? null,
+  const { info, settingsSnapshot, connected } = useWorkspaceSelector(
+    (workspace) => ({
+      info: workspace.info,
+      connected: workspace.connected,
+      settingsSnapshot: workspace.snapshot?.settings ?? null,
+    }),
+    (prev, next) =>
+      prev.connected === next.connected &&
+      prev.info === next.info &&
+      settingsFingerprint(prev.settingsSnapshot) ===
+        settingsFingerprint(next.settingsSnapshot),
   );
+  const [draft, setDraft] = useState<SettingsModel | null>(settingsSnapshot);
   const [limit, setLimit] = useState(
-    showLimit(snapshot?.settings.limitKib ?? 0),
+    showLimit(settingsSnapshot?.limitKib ?? 0),
   );
-  const saved = useRef<SettingsModel | null>(snapshot?.settings ?? null);
+  const saved = useRef<SettingsModel | null>(settingsSnapshot);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const pending = useRef(0);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">(
@@ -361,17 +370,17 @@ export function Settings() {
   const zoom = useZoom();
   const appearance = useAppearance();
   // 推送来的设置（例如另一处修改）同步到界面；没保存的网络改动保留。
-  const pushed = settingsFingerprint(snapshot?.settings);
+  const pushed = settingsFingerprint(settingsSnapshot);
   useEffect(() => {
-    if (!snapshot || pending.current) return;
-    saved.current = snapshot.settings;
+    if (!settingsSnapshot || pending.current) return;
+    saved.current = settingsSnapshot;
     setDraft((old) =>
       old && networkDirtyFlag
-        ? { ...snapshot.settings, network: old.network }
-        : snapshot.settings,
+        ? { ...settingsSnapshot, network: old.network }
+        : settingsSnapshot,
     );
     if (document.activeElement?.id !== "speed-limit")
-      setLimit(showLimit(snapshot.settings.limitKib));
+      setLimit(showLimit(settingsSnapshot.limitKib));
   }, [pushed]);
   const networkDirty =
     !!draft &&
@@ -386,7 +395,7 @@ export function Settings() {
     pending.current++;
     setSaveState("saving");
     const work = queue.current.then(async () => {
-      const base = saved.current ?? snapshot!.settings;
+      const base = saved.current ?? settingsSnapshot!;
       const next = { ...base, ...patch };
       try {
         await request("saveSettings", { settings: next });

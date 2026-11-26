@@ -1,0 +1,173 @@
+/* 后台提醒窗口：最新一条大卡片 + 其余简要列表 + 自动收起倒计时 */
+.desktop-notice {
+  position: relative;
+  height: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 16px 16px;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink);
+}
+.desktop-notice header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 -6px 0 0;
+}
+.desktop-notice-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.desktop-notice-brand time {
+  font-weight: 400;
+}
+.desktop-notice-brand time::before {
+  content: "·";
+  margin-right: 7px;
+}
+.desktop-notice-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.desktop-notice-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.desktop-notice-main.is-done .desktop-notice-icon {
+  color: var(--success);
+  background: var(--success-soft);
+}
+.desktop-notice-main.is-failed .desktop-notice-icon {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.desktop-notice-copy {
+  min-width: 0;
+  flex: 1;
+}
+.desktop-notice-copy > strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.desktop-notice-name {
+  margin-top: 2px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desktop-notice-meta {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desktop-notice-actions {
+  display: flex;
+  gap: 8px;
+  padding-left: 52px;
+}
+.desktop-notice-more {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+.desktop-notice-more > span {
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.desktop-notice-more > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 6px;
+  margin: 0 -6px;
+  border-radius: 6px;
+  text-align: left;
+}
+.desktop-notice-more > button:hover {
+  background: var(--surface-hover);
+}
+.desktop-notice-more i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.desktop-notice-more i.is-done {
+  background: var(--success);
+}
+.desktop-notice-more i.is-failed {
+  background: var(--danger);
+}
+.desktop-notice-more b {
+  flex: none;
+  font-weight: 600;
+}
+.desktop-notice-more span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.desktop-notice-error {
+  font-size: 13px;
+  color: var(--danger);
+}
+.desktop-notice-timer {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: 100%;
+  background: var(--accent);
+  opacity: 0.55;
+  transform-origin: left;
+  animation: notice-timer linear forwards;
+}
+.desktop-notice-timer.is-paused {
+  animation: none;
+}
+@keyframes notice-timer {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+.reduce-motion .desktop-notice-timer {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .desktop-notice-timer {
+    display: none;
+  }
+}

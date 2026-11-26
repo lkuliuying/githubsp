@@ -1,0 +1,25 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+	"files": {
+		"includes": ["src/**/*.ts", "src/**/*.tsx"]
+	},
+	"linter": {
+		"enabled": true,
+		"rules": {
+			"preset": "none",
+			"correctness": {
+				"noUnusedImports": "error",
+				"noUnusedVariables": "error",
+				"noConstAssign": "error",
+				"noUnreachable": "error",
+				"useIsNan": "error"
+			},
+			"suspicious": {
+				"noDoubleEquals": "off",
+				"noDuplicateCase": "error",
+				"noDuplicateObjectKeys": "error",
+				"noSelfCompare": "error"
+			}
+		}
+	}
+}

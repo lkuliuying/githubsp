@@ -220,9 +220,7 @@ export function App() {
           >
             <X size={15} />
           </Button>
-          {/服务已停止|迁移未完成|保存进度失败/.test(
-            message.text,
-          ) && (
+          {message.restartRequired && (
             <Button size="sm" onClick={() => run(() => request("restart"))}>
               重新启动
             </Button>

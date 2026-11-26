@@ -1,8 +1,8 @@
 import { PageHeader, usePageActive, usePageActiveRef } from "@/components/PageActivity";
 import { AssetPreferenceFields } from "@/components/AssetPreferenceFields";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { Markdown } from "@/components/Markdown";
+import { downloadDraft, openRepository } from "@/lib/navigation";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -38,25 +38,8 @@ import { Empty, useConfirm, useJob } from "@/components/common";
 import { useWideLayout } from "@/components/PageRail";
 import { NewDownloadRail } from "./RailPanels";
 
-const draft = {
-  source: "",
-  directory: "",
-  route: "",
-  autoload: false,
-};
-/** 新建下载输入框里当前的内容，剪贴板提示据此跳过已经填过的链接。 */
-export const draftSource = () => draft.source.trim();
-/** 打开新建下载并填入地址；仓库地址默认直接读取版本。 */
-export function openRepository(repository: string, autoload = true) {
-  draft.source = repository.startsWith("https://")
-    ? repository
-    : `https://github.com/${repository}`;
-  draft.autoload = autoload;
-  window.dispatchEvent(
-    new CustomEvent("githubsp:repository", { detail: draft.source }),
-  );
-  navigate("new");
-}
+const draft = downloadDraft;
+export { openRepository };
 /** 没有安装包、只有源代码时的说明与入口；源码包交给浏览器下载。 */
 function SourceOnly({
   repository,
@@ -93,50 +76,6 @@ function SourceOnly({
   );
 }
 
-const REMARK_PLUGINS = [remarkGfm];
-
-export const Markdown = memo(function Markdown({
-  children,
-}: {
-  children: string;
-}) {
-  const { run } = useJob();
-  const components = useMemo(
-    () => ({
-      a: ({
-        href,
-        children: linkChildren,
-      }: {
-        href?: string;
-        children?: React.ReactNode;
-      }) =>
-        href ? (
-          <button
-            type="button"
-            className="text-link"
-            title={href}
-            onClick={() => run(() => request("openLink", { url: href }))}
-          >
-            {linkChildren}
-            <ExternalLink size={11} />
-          </button>
-        ) : (
-          <span>{linkChildren}</span>
-        ),
-      img: ({ alt }: { alt?: string }) => (
-        <span className="muted">[图片：{alt || "未加载"}]</span>
-      ),
-    }),
-    [run],
-  );
-  return (
-    <div className="markdown">
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
-        {children}
-      </ReactMarkdown>
-    </div>
-  );
-});
 function platform(name: string) {
   const n = name.toLowerCase();
   return /windows|win32|win64|\.exe$|\.msi$/.test(n)
