@@ -330,6 +330,63 @@ fn public_watch_entry(
 impl Bridge {
     async fn dispatch(&self, request: Request) -> Result<Value, String> {
         let service = &self.service;
+        // Wait 长轮询不跨等待持有 gate 读锁，防止阻塞应用退出或数据迁移。
+        if let Request::Wait {
+            id,
+            after_revision,
+            timeout_ms,
+        } = request
+        {
+            if timeout_ms > 30_000 {
+                return Err("等待时长上限为 30000 毫秒".into());
+            }
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+            let mut changed = service.state.clone();
+            let mut stop = service.agent_stop.subscribe();
+            loop {
+                let task = {
+                    let _guard = service.gate.read().await;
+                    if service.closing.load(Ordering::Acquire) {
+                        return Err("GitHubSP 正在退出，请稍后重新查询".into());
+                    }
+                    let snapshot = service
+                        .manager
+                        .snapshot()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    if !snapshot.settings.agent.enabled {
+                        return Err("GitHubSP 的 Agent 接入已关闭，请在设置中启用并重启".into());
+                    }
+                    service
+                        .manager
+                        .task(id.clone())
+                        .await
+                        .map_err(|e| e.to_string())?
+                };
+                if task.revision > after_revision
+                    || matches!(
+                        task.status,
+                        TaskStatus::Completed
+                            | TaskStatus::Failed
+                            | TaskStatus::Cancelled
+                            | TaskStatus::Paused
+                    )
+                    || tokio::time::Instant::now() >= deadline
+                {
+                    return Ok(task_result(&task));
+                }
+                tokio::select! {
+                    _ = stop.changed() => {
+                        return Err("GitHubSP 正在退出，请稍后重新查询".into());
+                    }
+                    waited = tokio::time::timeout_at(deadline, changed.changed()) => {
+                        if waited.is_err() {
+                            return Ok(task_result(&task));
+                        }
+                    }
+                }
+            }
+        }
         let _guard = service.gate.read().await;
         if service.closing.load(Ordering::Acquire) {
             return Err("GitHubSP 正在退出，请稍后重新查询".into());
@@ -557,42 +614,7 @@ impl Bridge {
                 .map_err(|e| e.to_string())?;
                 task_result(&task)
             }
-            Request::Wait {
-                id,
-                after_revision,
-                timeout_ms,
-            } => {
-                if timeout_ms > 30_000 {
-                    return Err("等待时长上限为 30000 毫秒".into());
-                }
-                let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
-                let mut changed = service.state.clone();
-                loop {
-                    let task = service
-                        .manager
-                        .task(id.clone())
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    if task.revision > after_revision
-                        || matches!(
-                            task.status,
-                            TaskStatus::Completed
-                                | TaskStatus::Failed
-                                | TaskStatus::Cancelled
-                                | TaskStatus::Paused
-                        )
-                        || tokio::time::Instant::now() >= deadline
-                    {
-                        break task_result(&task);
-                    }
-                    if tokio::time::timeout_at(deadline, changed.changed())
-                        .await
-                        .is_err()
-                    {
-                        break task_result(&task);
-                    }
-                }
-            }
+            Request::Wait { .. } => unreachable!(),
             Request::Control { id, action } => {
                 let task = service
                     .manager

@@ -35,6 +35,15 @@ pub fn clipboard_is_own(sequence: u32) -> bool {
     sequence != 0 && OWN_SEQUENCE.load(Ordering::Relaxed) == sequence
 }
 
+struct LockedGlobal(windows_sys::Win32::Foundation::HGLOBAL);
+impl Drop for LockedGlobal {
+    fn drop(&mut self) {
+        unsafe {
+            GlobalUnlock(self.0);
+        }
+    }
+}
+
 /// 读取剪贴板文字；超过 `limit` 个 UTF-16 单元、没有文字或被占用时返回 `None`。
 pub fn read_text(limit: usize) -> Option<String> {
     unsafe {
@@ -51,11 +60,11 @@ pub fn read_text(limit: usize) -> Option<String> {
         if pointer.is_null() {
             return None;
         }
-        let data = std::slice::from_raw_parts(pointer, units);
-        let length = data.iter().position(|&c| c == 0).unwrap_or(units);
-        let text = (length <= limit).then(|| String::from_utf16_lossy(&data[..length]));
-        GlobalUnlock(memory);
-        text
+        let _locked = LockedGlobal(memory);
+        let scan = units.min(limit.saturating_add(1));
+        let data = std::slice::from_raw_parts(pointer, scan);
+        let length = data.iter().position(|&c| c == 0).unwrap_or(scan);
+        (length <= limit).then(|| String::from_utf16_lossy(&data[..length]))
     }
 }
 
@@ -76,7 +85,8 @@ fn write_text(text: &str, owner: windows_sys::Win32::Foundation::HWND) -> Result
             return Err("无法访问剪贴板，请稍后重试".into());
         }
         let _clipboard = OpenedClipboard;
-        let memory = GlobalAlloc(GMEM_MOVEABLE, content.len() * 2);
+        let size = content.len().checked_mul(2).ok_or("剪贴板内容过长")?;
+        let memory = GlobalAlloc(GMEM_MOVEABLE, size);
         if memory.is_null() {
             return Err("剪贴板分配内存失败".into());
         }
@@ -101,7 +111,9 @@ pub fn open_directory(path: &Path) -> Result<(), String> {
     if !path.is_dir() {
         return Err("保存位置不是目录".into());
     }
-    shell_open(path.as_os_str())
+    let display = path.to_string_lossy();
+    let stripped = display.strip_prefix(r"\\?\").unwrap_or(&display);
+    shell_open(std::ffi::OsStr::new(stripped))
 }
 
 pub fn open_link(link: &str, release_only: bool) -> Result<(), String> {

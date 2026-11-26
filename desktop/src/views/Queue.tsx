@@ -141,10 +141,13 @@ export function Queue() {
       (a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity),
     );
   }, [snapshot?.tasks, order]);
+  const waitingRank = useMemo(
+    () => new Map(waiting.map((task, index) => [task.id, index])),
+    [waiting],
+  );
   // 列表分三段：正在处理的在最上面，排队的按名次接在后面，暂停、失败等其余任务最后；
   // 第一段和第三段按添加时间从新到旧。
   const tasks = useMemo(() => {
-    const rank = new Map(waiting.map((task, index) => [task.id, index]));
     const group = (task: Task) =>
       task.status === "queued"
         ? 1
@@ -154,21 +157,26 @@ export function Queue() {
     return [...(snapshot?.tasks ?? [])].sort(
       (a, b) =>
         group(a) - group(b) ||
-        (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0) ||
+        (waitingRank.get(a.id) ?? 0) - (waitingRank.get(b.id) ?? 0) ||
         b.createdAt - a.createdAt ||
         b.id.localeCompare(a.id),
     );
-  }, [snapshot?.tasks, waiting]);
-  const unfinished = tasks.filter(matches.unfinished);
-  const queueRank = (task: Task) =>
-    waiting.findIndex((item) => item.id === task.id) + 1 || "—";
-  const counts = {
-    unfinished: unfinished.length,
-    active: tasks.filter(matches.active).length,
-    paused: tasks.filter(matches.paused).length,
-    failed: tasks.filter(matches.failed).length,
-    done: snapshot?.completedTasks ?? 0,
+  }, [snapshot?.tasks, waitingRank]);
+  const unfinished = useMemo(() => tasks.filter(matches.unfinished), [tasks]);
+  const queueRank = (task: Task) => {
+    const rank = waitingRank.get(task.id);
+    return rank === undefined ? "—" : rank + 1;
   };
+  const counts = useMemo(
+    () => ({
+      unfinished: unfinished.length,
+      active: tasks.filter(matches.active).length,
+      paused: tasks.filter(matches.paused).length,
+      failed: tasks.filter(matches.failed).length,
+      done: snapshot?.completedTasks ?? 0,
+    }),
+    [unfinished.length, tasks, snapshot?.completedTasks],
+  );
   const visibleTasks = useMemo(
     () =>
       filter === "done"
@@ -185,7 +193,15 @@ export function Queue() {
   const doneTasks = filter === "done" ? (history?.items ?? []) : [];
   // 记住已经出现过的任务；之后新加入的任务短暂高亮。首次加载时不高亮。
   const known = useRef<Set<string> | null>(null);
+  const freshTimers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const [fresh, setFresh] = useState<Set<string>>(() => new Set());
+  useEffect(
+    () => () => {
+      freshTimers.current.forEach((timer) => clearTimeout(timer));
+      freshTimers.current.clear();
+    },
+    [],
+  );
   useEffect(() => {
     if (!snapshot) return;
     const ids = snapshot.tasks.map((task) => task.id);
@@ -197,15 +213,15 @@ export function Queue() {
     added.forEach((id) => known.current!.add(id));
     if (!added.length) return;
     setFresh((old) => new Set([...old, ...added]));
-    setTimeout(
-      () =>
-        setFresh((old) => {
-          const next = new Set(old);
-          added.forEach((id) => next.delete(id));
-          return next;
-        }),
-      1700,
-    );
+    const timer = setTimeout(() => {
+      freshTimers.current.delete(timer);
+      setFresh((old) => {
+        const next = new Set(old);
+        added.forEach((id) => next.delete(id));
+        return next;
+      });
+    }, 1700);
+    freshTimers.current.add(timer);
   }, [snapshot?.tasks]);
   // 未完成列表在前端分页；已完成列表由后端按页返回。
   const listPage = clampPage(page, visibleTasks.length, pageSize);
@@ -216,7 +232,9 @@ export function Queue() {
     : pagedTasks.filter((task) => task.status === "queued").map((task) => task.id);
   const moveTo = (id: string, target: number) => {
     const ids = waiting.map((task) => task.id);
-    ids.splice(ids.indexOf(id), 1);
+    const from = ids.indexOf(id);
+    if (from === -1 || target < 0 || target >= ids.length) return;
+    ids.splice(from, 1);
     ids.splice(target, 0, id);
     setOrder(ids);
     void run(async () => {
@@ -231,7 +249,12 @@ export function Queue() {
   const drag = useDragSort({
     ids: sortable,
     disabled: !connected || busy || sortable.length < 2,
-    onMove: (id, to) => moveTo(id, waiting.findIndex((task) => task.id === sortable[to])),
+    onMove: (id, to) => {
+      const targetId = sortable[to];
+      if (!targetId) return;
+      const targetIndex = waitingRank.get(targetId);
+      if (targetIndex !== undefined) moveTo(id, targetIndex);
+    },
     onStep: (id, direction) =>
       run(() => request("reorder", { id, direction })),
   });

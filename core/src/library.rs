@@ -503,6 +503,7 @@ impl Library {
             .and_then(|snapshot| snapshot.watch_state.entry(&favorite.repository).cloned())
             .unwrap_or_default();
         favorite.last_checked = Some(now_ms());
+        let mut request_failed = false;
         let release = match result {
             Ok(page) => page
                 .releases
@@ -515,6 +516,7 @@ impl Library {
                         Some(release)
                     }
                     Err(atom_error) => {
+                        request_failed = true;
                         entry.failures = entry.failures.saturating_add(1);
                         let backoff = RETRY_BASE_MS
                             .saturating_mul(1u64 << entry.failures.saturating_sub(1).min(6))
@@ -542,11 +544,12 @@ impl Library {
             }
         };
         let Some(release) = release else {
-            favorite
-                .error
-                .get_or_insert_with(|| "仓库暂无公开正式版".into());
-            entry.failures = entry.failures.saturating_add(1);
-            favorite.next_check = Some(now_ms().saturating_add(RETRY_BASE_MS.max(interval)));
+            if !request_failed {
+                favorite
+                    .error
+                    .get_or_insert_with(|| "仓库暂无公开正式版".into());
+                favorite.next_check = Some(now_ms().saturating_add(RETRY_BASE_MS.max(interval)));
+            }
             self.manager
                 .api_status(self.catalog.api_status().await)
                 .await?;

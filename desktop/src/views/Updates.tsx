@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Empty, useJob } from "@/components/common";
 import { Pager, clampPage, usePageSize } from "@/components/Pager";
@@ -43,9 +43,11 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
     return () => {
       epoch.current++;
       setReading(false);
-      setSelected(null);
     };
   }, [shown, connected, latest]);
+  useEffect(() => {
+    if (!shown) setSelected(null);
+  }, [shown]);
   async function detail(id: number) {
     const generation = ++epoch.current;
     setReading(true);
@@ -67,25 +69,32 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
     );
     setSelected((old) => (old?.id === fresh.id ? fresh : old));
   }
-  const groups = [
-    ...new Set(
-      Object.values(snapshot?.watchState.repositories ?? {})
-        .map((entry) => entry.group)
-        .filter((value): value is string => !!value),
-    ),
-  ];
-  const filtered = events
-    .filter((event) => {
-      const labels =
-        snapshot?.watchState.repositories[event.repository.toLowerCase()];
-      return (
-        (!group || labels?.group === group) &&
-        `${event.repository} ${event.release.tag} ${labels?.tags?.join(" ") ?? ""}`
-          .toLowerCase()
-          .includes(query.toLowerCase())
-      );
-    })
-    .sort((a, b) => b.id - a.id);
+  const groups = useMemo(
+    () => [
+      ...new Set(
+        Object.values(snapshot?.watchState.repositories ?? {})
+          .map((entry) => entry.group)
+          .filter((value): value is string => !!value),
+      ),
+    ],
+    [snapshot?.watchState.repositories],
+  );
+  const filtered = useMemo(
+    () =>
+      events
+        .filter((event) => {
+          const labels =
+            snapshot?.watchState.repositories[event.repository.toLowerCase()];
+          return (
+            (!group || labels?.group === group) &&
+            `${event.repository} ${event.release.tag} ${labels?.tags?.join(" ") ?? ""}`
+              .toLowerCase()
+              .includes(query.toLowerCase())
+          );
+        })
+        .sort((a, b) => b.id - a.id),
+    [events, snapshot?.watchState.repositories, group, query],
+  );
   const listPage = clampPage(current, filtered.length, pageSize);
   return (
     <div className="feed">
@@ -103,7 +112,10 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
           <select
             aria-label="按分组筛选更新动态"
             value={group}
-            onChange={(event) => setGroup(event.target.value)}
+            onChange={(event) => {
+              setGroup(event.target.value);
+              setCurrent(1);
+            }}
           >
             <option value="">全部分组</option>
             {groups.map((value) => (

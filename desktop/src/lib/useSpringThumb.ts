@@ -39,10 +39,66 @@ export function useSpringThumb<R extends HTMLElement = HTMLDivElement>(
     moving: false,
     key: active,
   });
+  const config = useRef({ axis, selector, response, damping });
+  config.current = { axis, selector, response, damping };
+
+  // 只挂载一次 ResizeObserver 与 MutationObserver，不再在每次 250ms 快照刷新时拆卸重建。
+  useLayoutEffect(() => {
+    const box = root.current;
+    const el = thumb.current;
+    if (!box || !el) return;
+    const s = state.current;
+    const measure = (row: HTMLElement) =>
+      config.current.axis === "x"
+        ? [row.offsetLeft, row.offsetWidth]
+        : [row.offsetTop, row.offsetHeight];
+    const paint = () => {
+      el.style.transform =
+        config.current.axis === "x"
+          ? `translateX(${s.pos}px)`
+          : `translateY(${s.pos}px)`;
+      el.style[config.current.axis === "x" ? "width" : "height"] = `${s.size}px`;
+    };
+    const put = () => {
+      const row = box.querySelector<HTMLElement>(config.current.selector);
+      if (!row || !row.offsetWidth) {
+        el.style.opacity = "0";
+        s.seen = false;
+        return;
+      }
+      [s.pos, s.size] = measure(row);
+      s.vp = s.vs = 0;
+      el.style.opacity = "1";
+      s.seen = true;
+      paint();
+    };
+    const resize = new ResizeObserver(() => {
+      if (!s.moving) put();
+    });
+    const observeChildren = () => {
+      resize.disconnect();
+      resize.observe(box);
+      for (const child of Array.from(box.children)) {
+        if (child !== el) resize.observe(child);
+      }
+    };
+    observeChildren();
+    const mutation = new MutationObserver(() => {
+      observeChildren();
+      if (!s.moving) put();
+    });
+    mutation.observe(box, { childList: true });
+    return () => {
+      mutation.disconnect();
+      resize.disconnect();
+    };
+  }, [axis, selector]);
+
+  // 仅在选中项或动画参数变化时触发重新定位/弹簧动画，避免无关重渲染引起强制回流。
   useLayoutEffect(() => {
     const s = state.current;
-    const box = root.current,
-      el = thumb.current;
+    const box = root.current;
+    const el = thumb.current;
     if (!box || !el) return;
     const target = () => box.querySelector<HTMLElement>(selector);
     const measure = (row: HTMLElement) =>
@@ -56,7 +112,6 @@ export function useSpringThumb<R extends HTMLElement = HTMLDivElement>(
     };
     const put = () => {
       const row = target();
-      // 隐藏页面里尺寸是 0，等可见后由 ResizeObserver 再就位。
       if (!row || !row.offsetWidth) {
         el.style.opacity = "0";
         s.seen = false;
@@ -100,8 +155,6 @@ export function useSpringThumb<R extends HTMLElement = HTMLDivElement>(
       paint();
       s.raf = requestAnimationFrame(step);
     };
-    // 每次渲染都会走到这里（快照每秒刷新）：只有选中项变了、或上一段动画还没走完才继续弹簧，
-    // 其余情况直接就位，避免空转动画帧。
     const changed = s.key !== active;
     s.key = active;
     if (!s.seen || (reduced ?? prefersReduced())) {
@@ -111,19 +164,13 @@ export function useSpringThumb<R extends HTMLElement = HTMLDivElement>(
       s.moving = true;
       s.at = performance.now();
       s.raf = requestAnimationFrame(step);
-    } else put();
-    // 计数角标出现或消失会改变按钮宽度，所以同时观察容器和每个子元素。
-    const observer = new ResizeObserver(() => {
-      if (!s.moving) put();
-    });
-    observer.observe(box);
-    for (const child of Array.from(box.children)) observer.observe(child);
+    } else {
+      put();
+    }
     return () => {
       cancelAnimationFrame(s.raf);
       s.raf = 0;
-      observer.disconnect();
     };
-  });
-  // 不传依赖：每次渲染都重新挂观察器，子元素增减（比如「异常」筛选出现）也能跟上。
+  }, [active, reduced, axis, selector, response, damping]);
   return { root, thumb };
 }

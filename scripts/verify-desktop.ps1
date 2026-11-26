@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$Offline,
     [switch]$Package,
     [string]$OutputDirectory = 'artifacts/verification/desktop'
@@ -27,7 +27,7 @@ try {
     Invoke-DesktopCheck 'frontend-build' { pnpm --dir desktop build }
     Invoke-DesktopCheck 'agent-plugin-test' { node --test integrations/agent-tools/tests/*.test.mjs }
     Invoke-DesktopCheck 'rust-test' { cargo test -p githubsp-core -p githubsp-desktop @verificationCargoArgs }
-    Invoke-DesktopCheck 'rust-clippy' { cargo clippy -p githubsp-desktop --all-targets @verificationCargoArgs -- -D warnings }
+    Invoke-DesktopCheck 'rust-clippy' { cargo clippy --workspace --all-targets @verificationCargoArgs -- -D warnings }
     Invoke-DesktopCheck 'rust-format' { cargo fmt --all -- --check }
     if ($Package) {
         Invoke-DesktopCheck 'package' { & (Join-Path $PSScriptRoot 'package-desktop-windows.ps1') -Offline:$Offline -OutputDirectory (Join-Path $OutputDirectory 'package') }

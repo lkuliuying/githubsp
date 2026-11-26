@@ -7,11 +7,11 @@
 
 面向 Windows 的 GitHub Release 附件下载工具，使用 **Tauri 2 + React + TypeScript + Rust**，提供安装版和免安装版。
 
-[English](#english) · [下载 v0.4.0](https://github.com/lkuliuying/githubsp/releases/tag/v0.4.0) · [问题反馈](https://github.com/lkuliuying/githubsp/issues)
+[English](#english) · [下载 v0.5.0](https://github.com/lkuliuying/githubsp/releases/tag/v0.5.0) · [问题反馈](https://github.com/lkuliuying/githubsp/issues)
 
-> v0.4.0 重新整理了界面：侧边栏合并为 4 项，首页是带快速下载栏的下载队列，并新增「我的软件」、多连接分段下载、自定义镜像、主题色和界面缩放。更新内容见 [v0.4.0 发布说明](docs/releases/v0.4.0.md)；上一版见 [v0.3.1 发布说明](docs/releases/v0.3.1.md)。
+> v0.5.0 在宽屏窗口（≥ 1320px）新增右侧常驻栏，将今日概览、可更新软件、最近完成、快捷选源以及任务/软件详情统一整合至侧栏，不再在宽屏留白或挤压主列表；v0.4.1–v0.4.3 陆续加入剪贴板智能识别、视频简介/帖子杂乱地址提取、仓库改名追踪、纯源码仓库说明及滚轮流畅度修复。更新内容见 [v0.5.0 发布说明](docs/releases/v0.5.0.md)，早期版本见 [v0.4.0](docs/releases/v0.4.0.md) 与 [v0.3.1](docs/releases/v0.3.1.md)。
 
-v0.4.0 包含按[功能迭代方案](docs/design/2026-11-08-feature-expansion-plan.md)完成的 M0–M4：附件偏好与代理设置、[Harness 原生插件及 MCP](docs/agent-integration.md)、更新中心、软件文件库和关注清单迁移。开发期间的本地阶段记录（当时编号为 v0.3.2–v0.7.0，均未发布）保存在 [docs/milestones](docs/milestones/README.md)。
+当前桌面版包含按[功能迭代方案](docs/design/2026-11-08-feature-expansion-plan.md)完成的 M0–M4：附件偏好与代理设置、[Harness 原生插件及 MCP](docs/agent-integration.md)、更新中心、软件文件库和关注清单迁移。开发期间的本地阶段记录（当时编号为 v0.3.2–v0.7.0，均未发布）保存在 [docs/milestones](docs/milestones/README.md)。
 
 界面重构的页面对照、各轮试用反馈和验证范围见[界面重构说明](docs/design/2026-11-18-software-centric-ui.md)。
 
@@ -19,10 +19,10 @@ v0.4.0 包含按[功能迭代方案](docs/design/2026-11-08-feature-expansion-pl
 
 | 版本 | 当前源码版本 | 后续开发与维护 |
 | --- | --- | --- |
-| 桌面版 `GitHubSP` | v0.4.0 | 本仓库 [lkuliuying/githubsp](https://github.com/lkuliuying/githubsp)；维护 Tauri、Rust 核心和本机 Agent 服务 |
+| 桌面版 `GitHubSP` | v0.5.0 | 本仓库 [lkuliuying/githubsp](https://github.com/lkuliuying/githubsp)；维护 Tauri、Rust 核心和本机 Agent 服务 |
 | DSH 插件版 `dsh-githubsp` | v0.7.2 | 独立仓库 [lkuliuying/dsh-githubsp](https://github.com/lkuliuying/dsh-githubsp)；维护插件设置、工具、MCP、Skill 和插件打包 |
 
-两端独立迭代版本号。`integrations/agent-tools` 仅保留拆分时快照，插件后续修改在独立仓库完成；插件仍需配套桌面进程，不能独立下载。桌面 v0.4.0 没有改动本机 Agent 接口，插件 v0.7.2 可继续使用。
+两端独立迭代版本号。`integrations/agent-tools` 仅保留拆分时快照，插件后续修改在独立仓库完成；插件仍需配套桌面进程，不能独立下载。桌面 v0.5.0 没有改动本机 Agent 接口，插件 v0.7.2 可继续使用。
 
 ![下载队列：顶部快速下载栏，粘贴链接即可下载](docs/images/queue.png)
 
@@ -55,14 +55,14 @@ https://github.com/{owner}/{repo}/releases/latest/download/{filename}
 
 | 文件 | 使用方式 |
 | --- | --- |
-| [GitHubSP-v0.4.0-windows-x64-Setup.exe](https://github.com/lkuliuying/githubsp/releases/download/v0.4.0/GitHubSP-v0.4.0-windows-x64-Setup.exe) | 当前用户安装；缺失 WebView2 时下载并安装 Evergreen Runtime。 |
-| [GitHubSP-v0.4.0-windows-x64-Portable.zip](https://github.com/lkuliuying/githubsp/releases/download/v0.4.0/GitHubSP-v0.4.0-windows-x64-Portable.zip) | 解压完整目录后运行 `GitHubSP.exe`；需要系统已有 WebView2。 |
+| [GitHubSP-v0.5.0-windows-x64-Setup.exe](https://github.com/lkuliuying/githubsp/releases/download/v0.5.0/GitHubSP-v0.5.0-windows-x64-Setup.exe) | 当前用户安装；缺失 WebView2 时下载并安装 Evergreen Runtime。 |
+| [GitHubSP-v0.5.0-windows-x64-Portable.zip](https://github.com/lkuliuying/githubsp/releases/download/v0.5.0/GitHubSP-v0.5.0-windows-x64-Portable.zip) | 解压完整目录后运行 `GitHubSP.exe`；需要系统已有 WebView2。 |
 | `SHA256SUMS.txt` | 对照文件名校验安装包和 ZIP 的 SHA-256。 |
 
 试用前退出旧版。普通免安装模式默认仍使用 `%LOCALAPPDATA%\com.githubsp.desktop`，并遵循已保存的数据位置；免安装不等于数据随程序移动。需要随身数据时，可在 exe 旁创建空文件 `portable-mode.flag`；独立测试可使用 `--data-dir <绝对路径>`。具体规则、备份及恢复见 [数据与存储](docs/data-storage.md)。
 
 ```powershell
-Get-FileHash .\GitHubSP-v0.4.0-windows-x64-Portable.zip -Algorithm SHA256
+Get-FileHash .\GitHubSP-v0.5.0-windows-x64-Portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 .\GitHubSP.exe --data-dir "F:\GitHubSP-试用"
 ```
@@ -84,7 +84,7 @@ pnpm --dir desktop desktop
 pnpm --dir desktop test
 pnpm --dir desktop build
 cargo test -p githubsp-core -p githubsp-desktop --locked --offline
-cargo clippy -p githubsp-desktop --all-targets --locked --offline -- -D warnings
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 cargo fmt --all -- --check
 ./scripts/verify-desktop.ps1 -Offline -OutputDirectory artifacts/verification/local-check
 ```
@@ -118,7 +118,7 @@ artifacts/            本地交付包、参考源码和验证记录（不提交�
 
 ## 验证与限制
 
-v0.4.0 发布前回归通过 142 项核心、9 项 Tauri 宿主和 8 项前端测试，以及生产构建、Clippy 和格式检查；各轮界面改动都用隔离数据在真实桌面程序中截图核对。`verify-desktop-ui.cjs` 等完整桌面验收脚本已按新界面调整，但未在发布前重跑，见[界面重构说明](docs/design/2026-11-18-software-centric-ui.md#验证)。M0–M4 阶段另通过 3 项插件测试。实际 WebView2/IPC、已安装 Harness 运行时、Codex MCP 控制接口和 Claude Code MCP 回合分别保留证据；公开附件的暂停、桌面重启、续传和官方 SHA-256 对照通过。最终包的复验和未通过项见 [交付说明](docs/milestones/local-v0.7.0.md)。模拟 IPC 检查仍不代表完整桌面验收。
+v0.5.0 及后续回归运行全工作区核心测试、Tauri 宿主测试与前端 Vitest 测试（11+ 项），以及生产构建、全工作区 Clippy 和格式检查；各轮界面改动均在真实桌面程序中核对。`verify-desktop-ui.cjs` 等完整桌面验收脚本已同步按钮文案，见[界面重构说明](docs/design/2026-11-18-software-centric-ui.md#验证)。M0–M4 阶段另通过插件测试。实际 WebView2/IPC、已安装 Harness 运行时、Codex MCP 控制接口和 Claude Code MCP 回合分别保留证据；公开附件的暂停、桌面重启、续传和官方 SHA-256 对照通过。最终包的复验和未通过项见 [交付说明](docs/milestones/local-v0.7.0.md)。模拟 IPC 检查仍不代表完整桌面验收。
 
 - 公共加速服务和自定义镜像会收到公开附件 URL；短时探测不保证整文件持续速度。网速低于约 50 KB/s 时，测速用已收到的部分数据估算。
 - GitHub 未认证 API 可能限流；没有官方校验摘要时，不能据此确认文件来源的真实性。
@@ -137,7 +137,7 @@ GitHubSP 自有代码使用 [MIT 许可](LICENSE)。页面骨架与动效改编�
 
 GitHubSP is a Windows GitHub Release asset downloader built with **Tauri 2, React, TypeScript and Rust**. Its home page is the download queue with a quick-download bar for pasted links. "My Software" lists each project with the downloaded and latest versions and offers one-click updates. It also provides pause/resume, completed history, a single smart input for repository pages or asset links, route diagnostics under network settings, and searchable settings.
 
-The current Tauri source produces an NSIS installer and a portable ZIP. Both use WebView2; the installer can download the runtime when missing, while the lightweight ZIP needs an existing runtime. Version v0.4.0 publishes both formats on GitHub Releases. Historical v0.3.0 assets use Slint.
+The current Tauri source produces an NSIS installer and a portable ZIP. Both use WebView2; the installer can download the runtime when missing, while the lightweight ZIP needs an existing runtime. Version v0.5.0 publishes both formats on GitHub Releases. Historical v0.3.0 assets use Slint.
 
 Exit older versions before running a build. Portable normally shares the configured application data directory; `portable-mode.flag` beside the executable selects a local `data/` directory, and `--data-dir <absolute path>` selects isolated test data. Private repositories, Git clone, auto-generated source archives and automatic installation are not supported.
 

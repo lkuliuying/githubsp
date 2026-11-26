@@ -553,45 +553,6 @@ export function Settings() {
           <SettingsQuery.Provider value={query}>
             <div className="settings-panels">
               <SettingsPanel
-                id="agent"
-                title="Agent 接入"
-                hidden={!searching && tab !== "agent"}
-              >
-                <SettingsGroup title="权限">
-                  <SettingToggle
-                    title="允许本机 Agent 使用 GitHubSP"
-                    description="让本机的 AI 助手通过插件查询版本、添加下载。开启后需重启应用，关闭立即生效。"
-                    checked={draft.agent?.enabled ?? false}
-                    onChange={(enabled) =>
-                      field("agent", {
-                        enabled,
-                        allowedDirectories:
-                          draft.agent?.allowedDirectories ?? [],
-                      })
-                    }
-                  />
-                  <Preference
-                    title="允许的下载目录"
-                    description="AI 助手只能把文件下载到这些文件夹及其子文件夹，它不能运行下载的文件。"
-                    keywords="目录 文件夹 Agent"
-                    wide
-                  >
-                    <DirectoryList
-                      value={(draft.agent?.allowedDirectories ?? []).filter(
-                        (value) => value.trim(),
-                      )}
-                      disabled={busy}
-                      onChange={(allowedDirectories) =>
-                        field("agent", {
-                          enabled: draft.agent?.enabled ?? false,
-                          allowedDirectories,
-                        })
-                      }
-                    />
-                  </Preference>
-                </SettingsGroup>
-              </SettingsPanel>
-              <SettingsPanel
                 id="general"
                 title="通用"
                 hidden={!searching && tab !== "general"}
@@ -943,6 +904,45 @@ export function Settings() {
                       onKeyDown={(e) => {
                         if (e.key === "Enter") savePattern();
                       }}
+                    />
+                  </Preference>
+                </SettingsGroup>
+              </SettingsPanel>
+              <SettingsPanel
+                id="agent"
+                title="Agent 接入"
+                hidden={!searching && tab !== "agent"}
+              >
+                <SettingsGroup title="权限">
+                  <SettingToggle
+                    title="允许本机 Agent 使用 GitHubSP"
+                    description="让本机的 AI 助手通过插件查询版本、添加下载。开启后需重启应用，关闭立即生效。"
+                    checked={draft.agent?.enabled ?? false}
+                    onChange={(enabled) =>
+                      field("agent", {
+                        enabled,
+                        allowedDirectories:
+                          draft.agent?.allowedDirectories ?? [],
+                      })
+                    }
+                  />
+                  <Preference
+                    title="允许的下载目录"
+                    description="AI 助手只能把文件下载到这些文件夹及其子文件夹，它不能运行下载的文件。"
+                    keywords="目录 文件夹 Agent"
+                    wide
+                  >
+                    <DirectoryList
+                      value={(draft.agent?.allowedDirectories ?? []).filter(
+                        (value) => value.trim(),
+                      )}
+                      disabled={busy}
+                      onChange={(allowedDirectories) =>
+                        field("agent", {
+                          enabled: draft.agent?.enabled ?? false,
+                          allowedDirectories,
+                        })
+                      }
                     />
                   </Preference>
                 </SettingsGroup>

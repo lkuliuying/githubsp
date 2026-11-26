@@ -740,6 +740,7 @@ struct Active {
     id: String,
     token: CancellationToken,
     stop: Option<Action>,
+    resume_after_pause: bool,
     updates: mpsc::Receiver<ProgressMessage>,
     updates_open: bool,
     worker: tokio::task::JoinHandle<Result<DownloadedFile>>,
@@ -1961,6 +1962,12 @@ impl Actor {
                 record.task.details.retry_info = None;
                 record.task.details.route_failures.clear();
             }
+            Action::Resume if record.task.status == TaskStatus::Pausing && is_active => {
+                if let Some(active) = &mut self.active {
+                    active.resume_after_pause = true;
+                }
+                return Ok(());
+            }
             Action::Resume
                 if record.task.status == TaskStatus::Queued || record.task.status.running() =>
             {
@@ -2071,6 +2078,7 @@ impl Actor {
             id,
             token,
             stop: None,
+            resume_after_pause: false,
             updates,
             updates_open: true,
             worker,
@@ -2300,7 +2308,9 @@ impl Actor {
                 record.task.details.completed_at = Some(now_ms());
                 record.task.details.failure = None;
                 self.persist(index, record.clone())?;
-                match Workspace::new(&record.task.directory, &active.id)?.cleanup() {
+                match Workspace::new(&record.task.directory, &active.id)
+                    .and_then(|workspace| workspace.cleanup())
+                {
                     Ok(()) => {
                         record.checkpoint = None;
                         self.persist(index, record)?;
@@ -2312,11 +2322,10 @@ impl Actor {
                 }
                 return Ok(());
             }
-            Err(error)
-                if error.kind == ErrorKind::Cancelled
-                    && matches!(active.stop, Some(Action::Cancel)) =>
-            {
-                match Workspace::new(&record.task.directory, &active.id)?.cleanup() {
+            Err(_) if matches!(active.stop, Some(Action::Cancel)) => {
+                match Workspace::new(&record.task.directory, &active.id)
+                    .and_then(|workspace| workspace.cleanup())
+                {
                     Ok(()) => {
                         record.task.status = TaskStatus::Cancelled;
                         record.checkpoint = None;
@@ -2329,7 +2338,11 @@ impl Actor {
                 }
             }
             Err(error) if error.kind == ErrorKind::Cancelled => {
-                record.task.status = TaskStatus::Paused;
+                record.task.status = if active.resume_after_pause && !self.closing {
+                    TaskStatus::Queued
+                } else {
+                    TaskStatus::Paused
+                };
             }
             Err(error)
                 if error.recoverable
