@@ -312,6 +312,7 @@ impl ApiFixture {
             probe_timeout: std::time::Duration::from_secs(1),
             idle_timeout: std::time::Duration::from_secs(1),
             retry_delay: std::time::Duration::from_millis(1),
+            github_token: None,
         };
         Self {
             network,
@@ -402,6 +403,7 @@ async fn batch_preview_partial_creation_and_favorites() {
         &root.path().join("tasks.sqlite3"),
         Engine {
             network: fixture.network.clone(),
+            live_network: None,
             limiter: Arc::new(crate::limiter::RateLimiter::default()),
             connections: Arc::default(),
         },
@@ -729,6 +731,7 @@ async fn application_update_asset_enters_existing_queue_with_duplicate_protectio
         &root.path().join("tasks.sqlite3"),
         Engine {
             network: fixture.network.clone(),
+            live_network: None,
             limiter: Arc::new(crate::limiter::RateLimiter::default()),
             connections: Arc::default(),
         },

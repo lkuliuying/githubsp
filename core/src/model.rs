@@ -311,11 +311,13 @@ pub struct Settings {
     pub auto_match_platform: bool,
     /// 窗口激活时识别剪贴板里的 GitHub 链接并提示下载。
     pub clipboard_detect: bool,
-    /// 网络配置在应用重启后生效，不改变正在进行的传输。
+    /// 网络配置在修改保存后立即对后续请求与新任务生效。
     pub network: crate::network_settings::NetworkSettings,
     pub agent: AgentSettings,
     /// 每个下载任务的同时连接数（1–8），对之后开始的下载生效。
     pub connections: u8,
+    /// 同时运行的下载任务数（1–3），默认 1。
+    pub max_concurrent_downloads: u8,
 }
 
 impl Settings {
@@ -323,6 +325,7 @@ impl Settings {
     pub const DEFAULT_WATCH_INTERVAL_MS: u64 = 6 * 60 * 60 * 1000;
     /// 15 分钟 / 1 小时 / 6 小时 / 24 小时。
     pub const CHECK_INTERVALS_MS: [u64; 4] = [900_000, 3_600_000, 21_600_000, 86_400_000];
+    pub const MAX_CONCURRENT_DOWNLOADS: u8 = 3;
 }
 
 impl Default for Settings {
@@ -345,6 +348,7 @@ impl Default for Settings {
             network: Default::default(),
             agent: Default::default(),
             connections: crate::engine::DEFAULT_CONNECTIONS,
+            max_concurrent_downloads: 1,
         }
     }
 }

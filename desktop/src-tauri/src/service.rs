@@ -33,8 +33,15 @@ impl Service {
             .map_err(|e| e.to_string())?;
         let settings = store.settings().map_err(|e| e.to_string())?;
         store.close().map_err(|e| e.to_string())?;
-        let engine = Engine::production_with(&settings.network).map_err(|e| e.to_string())?;
-        let catalog = Catalog::new(engine.network().clone());
+        let token = githubsp_lib::credentials::get_token(&directory)
+            .ok()
+            .flatten();
+        let network =
+            githubsp_lib::network::Network::production_with_token(&settings.network, token)
+                .map_err(|e| e.to_string())?;
+        let shared_network = githubsp_lib::network::SharedNetwork::new(network);
+        let engine = Engine::production_shared(shared_network.clone());
+        let catalog = Catalog::new_shared(shared_network);
         let (send, state) = watch::channel(None::<Arc<Snapshot>>);
         let initial = send.clone();
         let manager = Manager::start(

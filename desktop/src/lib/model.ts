@@ -76,6 +76,18 @@ export interface Settings {
   agent?: { enabled: boolean; allowedDirectories: string[] };
   /** 每个下载任务的同时连接数，1–8。 */
   connections?: number;
+  /** 同时运行的下载任务数，1–3。 */
+  maxConcurrentDownloads?: number;
+}
+
+export interface TodayStats {
+  completedCount: number;
+  downloadedBytes: number;
+}
+
+export interface TokenStatus {
+  configured: boolean;
+  hint: string | null;
 }
 
 export interface NetworkSettings {

@@ -18,6 +18,7 @@ import {
   type HistoryPage,
   type LocalSoftware,
   type Task,
+  type TodayStats,
   type UpdatePage,
   type UpdateEvent,
 } from "@/lib/model";
@@ -245,49 +246,44 @@ export function QueueOverview({
   tasks: Task[];
   onShowDone(): void;
 }) {
-  const { snapshot } = useWorkspace();
+  const { snapshot, connected } = useWorkspace();
   const { busy, run } = useJob();
   const confirm = useConfirm();
   const speed = tasks.reduce((sum, task) => sum + task.speed, 0);
   const samples = useSpeedSamples(speed, visible);
-  const history = useCompletedHistory(visible, 100);
+  const [todayStats, setTodayStats] = useState<TodayStats | null>(null);
+  useEffect(() => {
+    if (!visible || !connected) return;
+    let cancelled = false;
+    request<TodayStats>("todayStats", { sinceMs: startOfToday() })
+      .then((value) => {
+        if (!cancelled) setTodayStats(value);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, connected, snapshot?.historyRevision]);
+  const history = useCompletedHistory(visible, 4);
   const locals = useLocalSoftware(visible);
   const projects = useMemo(
     () => (snapshot && locals ? buildProjects(snapshot, locals) : []),
     [snapshot, locals],
   );
-  const items = history?.items ?? [];
-  const today = startOfToday();
-  const finishedToday = items.filter(
-    ({ task }) => (task.completedAt ?? 0) >= today,
-  );
-  // 第一页全是今天完成的，说明今天可能还有更多，数字后面加「+」。
-  const more =
-    !!history && finishedToday.length === items.length && history.total > items.length;
-  const todayBytes = finishedToday.reduce(
-    (sum, { task }) => sum + (task.total ?? task.downloaded),
-    0,
-  );
-  const recent = [...items]
-    .sort((a, b) => (b.task.completedAt ?? 0) - (a.task.completedAt ?? 0))
-    .slice(0, 4);
+  const recent = history?.items ?? [];
+  const todayBytes = todayStats?.downloadedBytes ?? 0;
+  const todayCount = todayStats?.completedCount ?? 0;
   return (
     <>
       <RailCard title="今日概览">
         <div className="rail-stats">
           <div>
             <small>今日已下载</small>
-            <strong>
-              {bytes(todayBytes)}
-              {more && "+"}
-            </strong>
+            <strong>{bytes(todayBytes)}</strong>
           </div>
           <div>
             <small>完成</small>
-            <strong>
-              {finishedToday.length}
-              {more && "+"} 个
-            </strong>
+            <strong>{todayCount} 个</strong>
           </div>
         </div>
         <div className="rail-speed">

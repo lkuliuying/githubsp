@@ -112,6 +112,13 @@ pub enum Request {
         #[serde(default)]
         page_size: Option<u32>,
     },
+    TodayStats {
+        since_ms: u64,
+    },
+    GithubTokenStatus,
+    SetGithubToken {
+        token: Option<String>,
+    },
     FavoriteAdd {
         input: String,
     },
@@ -555,6 +562,44 @@ pub async fn dispatch(
                 .await
                 .map_err(|e| e.to_string())?;
             return value(result);
+        }
+        Request::TodayStats { since_ms } => {
+            let stats = manager
+                .today_stats(since_ms)
+                .await
+                .map_err(|e| e.to_string())?;
+            return value(stats);
+        }
+        Request::GithubTokenStatus => {
+            let dir = service.directory.clone();
+            let status = tauri::async_runtime::spawn_blocking(move || {
+                githubsp_lib::credentials::token_status(&dir)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            return value(status);
+        }
+        Request::SetGithubToken { token } => {
+            let dir = service.directory.clone();
+            let cleaned = match token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => Some(
+                    githubsp_lib::credentials::validate_token(raw).map_err(|e| e.to_string())?,
+                ),
+                None => None,
+            };
+            let to_save = cleaned.clone();
+            let status = tauri::async_runtime::spawn_blocking(move || {
+                githubsp_lib::credentials::set_token(&dir, to_save.as_deref())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            let snapshot = manager
+                .set_github_token(cleaned)
+                .await
+                .map_err(|e| e.to_string())?;
+            return value(json!({ "status": status, "snapshot": snapshot }));
         }
         Request::FavoriteAdd { input } => service.library.add(input).await,
         Request::FavoriteRemove { repository } => manager.remove_favorite(repository).await,

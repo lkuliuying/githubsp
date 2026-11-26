@@ -1,7 +1,7 @@
 use crate::{
     error::{DownloadError, ErrorKind, Result},
     model::{now_ms, ApiStatus},
-    network::Network,
+    network::{Network, SharedNetwork},
     source::{parse_release_url, parse_resource, Resource},
 };
 use reqwest::{header, StatusCode};
@@ -96,13 +96,17 @@ pub enum AssetSize {
 
 #[derive(Clone)]
 pub struct Catalog {
-    network: Network,
+    network: SharedNetwork,
     cache: Arc<Mutex<Cache>>,
     token: CancellationToken,
 }
 
 impl Catalog {
     pub fn new(network: Network) -> Self {
+        Self::new_shared(SharedNetwork::new(network))
+    }
+
+    pub fn new_shared(network: SharedNetwork) -> Self {
         Self {
             network,
             cache: Arc::new(Mutex::new(Cache::default())),
@@ -125,9 +129,9 @@ impl Catalog {
         &self,
         source: &crate::source::ReleaseSource,
     ) -> Option<std::result::Result<u64, ()>> {
-        let route = self.network.routes.first()?;
-        let request = self
-            .network
+        let network = self.network.current();
+        let route = network.routes.first()?;
+        let request = network
             .client
             .get(route.url(source))
             .header(reqwest::header::ACCEPT_ENCODING, "identity")
@@ -169,7 +173,8 @@ impl Catalog {
         if self.token.is_cancelled() {
             return Err(DownloadError::cancelled());
         }
-        let mut url = Url::parse(&self.network.api_base)
+        let network = self.network.current();
+        let mut url = Url::parse(&network.api_base)
             .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "官方接口配置错误"))?;
         url.path_segments_mut()
             .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "官方接口地址无效"))?
@@ -215,11 +220,12 @@ impl Catalog {
                 }
             }
         };
-        let mut request = self
-            .network
-            .client
-            .get(url.clone())
-            .header(header::ACCEPT, "application/vnd.github+json");
+        let mut request = network.apply_api_auth(
+            network
+                .client
+                .get(url.clone())
+                .header(header::ACCEPT, "application/vnd.github+json"),
+        );
         if let Some(etag) = etag.as_deref() {
             request = request.header(header::IF_NONE_MATCH, etag);
         }
@@ -611,9 +617,9 @@ impl Catalog {
         let repository = resource.repository()?;
         let url = Url::parse(&format!("https://github.com/{repository}/releases.atom"))
             .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "仓库地址无效"))?;
+        let network = self.network.current();
         let operation = async {
-            let mut response = self
-                .network
+            let mut response = network
                 .client
                 .get(url.clone())
                 .header(
@@ -1027,6 +1033,7 @@ mod tests {
             probe_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(5),
             retry_delay: Duration::from_millis(10),
+            github_token: None,
         };
         let catalog = Catalog::new(network);
         let (a, b) = tokio::time::timeout(Duration::from_secs(3), async {

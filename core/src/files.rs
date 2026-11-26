@@ -131,27 +131,38 @@ impl Workspace {
     }
 
     pub fn verify_parts(&self, checkpoint: &Checkpoint, token: &CancellationToken) -> Result<bool> {
+        Ok(self.verify_parts_with_hashers(checkpoint, token)?.is_some())
+    }
+
+    /// 校验已落盘分片并返回预热好的增量 Sha256 状态，避免传输启动前重读两遍分片。
+    pub fn verify_parts_with_hashers(
+        &self,
+        checkpoint: &Checkpoint,
+        token: &CancellationToken,
+    ) -> Result<Option<Vec<Sha256>>> {
         if checkpoint.parts.is_empty() || checkpoint.parts.len() > MAX_PARTS {
-            return Ok(false);
+            return Ok(None);
         }
         let mut next = 0;
+        let mut hashers = Vec::with_capacity(checkpoint.parts.len());
         for (index, part) in checkpoint.parts.iter().enumerate() {
             if part.start != next
                 || part.end.is_some_and(|end| end < part.start)
                 || part.length().is_some_and(|length| part.downloaded > length)
             {
-                return Ok(false);
+                return Ok(None);
             }
             next = part.end.and_then(|end| end.checked_add(1)).unwrap_or(0);
+            let mut hasher = Sha256::new();
             if part.downloaded == 0 {
+                hashers.push(hasher);
                 continue;
             }
             let path = self.part(index)?;
             if !path.exists() || fs::metadata(&path)?.len() < part.downloaded {
-                return Ok(false);
+                return Ok(None);
             }
             let mut file = File::open(path)?;
-            let mut hasher = Sha256::new();
             let mut remaining = part.downloaded;
             let mut buffer = vec![0; 256 * 1024];
             while remaining > 0 {
@@ -163,11 +174,16 @@ impl Workspace {
                 hasher.update(&buffer[..size]);
                 remaining -= size as u64;
             }
-            if format!("{:x}", hasher.finalize()) != part.sha256 {
-                return Ok(false);
+            if format!("{:x}", hasher.clone().finalize()) != part.sha256 {
+                return Ok(None);
             }
+            hashers.push(hasher);
         }
-        Ok(checkpoint.total.is_none_or(|total| next == total))
+        if checkpoint.total.is_none_or(|total| next == total) {
+            Ok(Some(hashers))
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn assemble(
@@ -179,6 +195,96 @@ impl Workspace {
     ) -> Result<DownloadedFile> {
         self.validate()?;
         validate_filename(filename)?;
+        // 单分片优先尝试零拷贝原子硬链发布，避免翻倍磁盘 I/O 与空间占用；不支持硬链时回退到临时副本。
+        if checkpoint.parts.len() == 1 {
+            let part = &checkpoint.parts[0];
+            if part
+                .length()
+                .is_some_and(|length| length != part.downloaded)
+            {
+                return Err(DownloadError::new(
+                    ErrorKind::Protocol,
+                    "分片尚未完整，不能生成最终文件",
+                ));
+            }
+            let part_path = self.part(0)?;
+            let mut file = File::open(&part_path)?;
+            if file.metadata()?.len() != part.downloaded {
+                return Err(DownloadError::new(
+                    ErrorKind::Integrity,
+                    "临时文件长度发生变化",
+                ));
+            }
+            let mut hasher = Sha256::new();
+            let mut size = 0_u64;
+            let mut buffer = vec![0; 256 * 1024];
+            loop {
+                if token.is_cancelled() {
+                    return Err(DownloadError::cancelled());
+                }
+                let count = file.read(&mut buffer)?;
+                if count == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..count]);
+                size += count as u64;
+            }
+            let sha256 = format!("{:x}", hasher.finalize());
+            if sha256 != part.sha256 {
+                return Err(DownloadError::new(
+                    ErrorKind::Integrity,
+                    "临时文件内容发生变化，请重新下载",
+                ));
+            }
+            if checkpoint.total.is_some_and(|total| size != total) {
+                return Err(DownloadError::new(
+                    ErrorKind::Integrity,
+                    "下载文件大小与预期不一致",
+                ));
+            }
+            if checkpoint
+                .expected_sha256
+                .as_ref()
+                .is_some_and(|expected| *expected != sha256)
+            {
+                return Err(DownloadError::new(
+                    ErrorKind::Integrity,
+                    "SHA-256 与 GitHub 官方摘要不一致，未生成最终文件",
+                ));
+            }
+            drop(file);
+            for suffix in 0..10000 {
+                if token.is_cancelled() {
+                    return Err(DownloadError::cancelled());
+                }
+                let name = collision_name(filename, suffix);
+                let path = self.directory.join(name);
+                if path.try_exists()? {
+                    continue;
+                }
+                before_publish(Publication {
+                    path: path.clone(),
+                    size,
+                    sha256: sha256.clone(),
+                    verified: checkpoint.expected_sha256.is_some(),
+                })?;
+                if token.is_cancelled() {
+                    return Err(DownloadError::cancelled());
+                }
+                match move_noclobber(&part_path, &path) {
+                    Ok(()) => {
+                        return Ok(DownloadedFile {
+                            path,
+                            size,
+                            sha256,
+                            verified: checkpoint.expected_sha256.is_some(),
+                        });
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(_) => break,
+                }
+            }
+        }
         let mut output = tempfile::Builder::new()
             .prefix("assembly-")
             .suffix(".tmp")
@@ -324,12 +430,63 @@ impl Workspace {
     }
 }
 
+#[cfg(windows)]
+fn move_noclobber(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let src: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let dst: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    // flags = 0 不覆盖已存在目标；若目标已存在，Windows 返回 ERROR_ALREADY_EXISTS (183)。
+    let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) };
+    if ok != 0 {
+        Ok(())
+    } else {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(183) {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                error,
+            ))
+        } else {
+            Err(error)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn move_noclobber(source: &Path, target: &Path) -> std::io::Result<()> {
+    fs::hard_link(source, target)?;
+    let _ = fs::remove_file(source);
+    Ok(())
+}
+
 pub fn collision_name(filename: &str, suffix: u32) -> String {
     if suffix == 0 {
         return filename.to_owned();
     }
+    let lower = filename.to_ascii_lowercase();
+    for compound in [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst"] {
+        if lower.ends_with(compound) && filename.len() > compound.len() {
+            let split = filename.len() - compound.len();
+            return format!("{} ({suffix}){}", &filename[..split], &filename[split..]);
+        }
+    }
     match filename.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => format!("{stem} ({suffix}).{extension}"),
         _ => format!("{filename} ({suffix})"),
+    }
+}
+
+#[cfg(test)]
+mod collision_tests {
+    use super::collision_name;
+
+    #[test]
+    fn preserves_compound_tar_extensions() {
+        assert_eq!(collision_name("tool.tar.gz", 0), "tool.tar.gz");
+        assert_eq!(collision_name("tool.tar.gz", 1), "tool (1).tar.gz");
+        assert_eq!(collision_name("tool.tar.xz", 2), "tool (2).tar.xz");
+        assert_eq!(collision_name("tool.zip", 1), "tool (1).zip");
+        assert_eq!(collision_name("README", 3), "README (3)");
     }
 }

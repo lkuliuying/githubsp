@@ -89,6 +89,34 @@ pub struct Network {
     pub probe_timeout: Duration,
     pub idle_timeout: Duration,
     pub retry_delay: Duration,
+    pub github_token: Option<String>,
+}
+
+/// 进程内可热替换的网络配置句柄，供 Engine、Catalog、Manager 共享。
+#[derive(Clone)]
+pub struct SharedNetwork(std::sync::Arc<std::sync::RwLock<std::sync::Arc<Network>>>);
+
+impl SharedNetwork {
+    pub fn new(network: Network) -> Self {
+        Self(std::sync::Arc::new(std::sync::RwLock::new(
+            std::sync::Arc::new(network),
+        )))
+    }
+
+    pub fn current(&self) -> std::sync::Arc<Network> {
+        self.0
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn replace(&self, network: Network) {
+        let mut guard = self
+            .0
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = std::sync::Arc::new(network);
+    }
 }
 
 impl Network {
@@ -97,6 +125,13 @@ impl Network {
     }
 
     pub fn production_with(settings: &crate::network_settings::NetworkSettings) -> Result<Self> {
+        Self::production_with_token(settings, None)
+    }
+
+    pub fn production_with_token(
+        settings: &crate::network_settings::NetworkSettings,
+        github_token: Option<String>,
+    ) -> Result<Self> {
         use crate::network_settings::ProxyMode;
         settings.validate()?;
         let mirrors = settings.mirror_routes();
@@ -144,7 +179,20 @@ impl Network {
             probe_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(30),
             retry_delay: Duration::from_secs(1),
+            github_token: github_token.filter(|token| !token.trim().is_empty()),
         })
+    }
+
+    /// 仅对 GitHub 官方 API 请求附加认证头，绝不发往第三方镜像。
+    pub(crate) fn apply_api_auth(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> reqwest::RequestBuilder {
+        if let Some(token) = self.github_token.as_deref() {
+            request.header(header::AUTHORIZATION, format!("Bearer {token}"))
+        } else {
+            request
+        }
     }
 
     pub async fn metadata(
@@ -163,9 +211,11 @@ impl Network {
                 &source.tag,
             ]);
             let mut response = self
-                .client
-                .get(url)
-                .header(header::ACCEPT, "application/vnd.github+json")
+                .apply_api_auth(
+                    self.client
+                        .get(url)
+                        .header(header::ACCEPT, "application/vnd.github+json"),
+                )
                 .send()
                 .await
                 .ok()?;
@@ -182,17 +232,22 @@ impl Network {
                 body.extend_from_slice(&chunk);
             }
             let release: ReleaseMetadata = serde_json::from_slice(&body).ok()?;
-            let asset = release.assets.into_iter().find(|asset| {
+            let assets = release.assets;
+            let asset = assets.iter().find(|asset| {
                 crate::source::parse_release_url(&asset.browser_download_url)
                     .is_ok_and(|parsed| parsed.url == source.url)
             })?;
-            let sha256 = asset
+            let mut sha256 = asset
                 .digest
+                .as_deref()
                 .and_then(|digest| digest.strip_prefix("sha256:").map(str::to_owned))
                 .filter(|digest| {
                     digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
                 })
                 .map(|digest| digest.to_ascii_lowercase());
+            if sha256.is_none() {
+                sha256 = self.lookup_checksum_asset(&assets, &source.filename).await;
+            }
             Some(Metadata {
                 asset_id: asset.id,
                 size: asset.size,
@@ -203,6 +258,61 @@ impl Network {
             _ = token.cancelled() => None,
             result = tokio::time::timeout(self.probe_timeout, lookup) => result.ok().flatten(),
         }
+    }
+
+    async fn lookup_checksum_asset(
+        &self,
+        assets: &[AssetMetadata],
+        filename: &str,
+    ) -> Option<String> {
+        const MAX_CHECKSUM_BYTES: u64 = 512 * 1024;
+        let candidate = assets.iter().find(|asset| {
+            asset.size > 0
+                && asset.size <= MAX_CHECKSUM_BYTES
+                && asset
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| is_checksum_asset(name, filename))
+        })?;
+        let url = Url::parse(&candidate.browser_download_url).ok()?;
+        // 仅从 GitHub 官方地址拉取校验和，不走镜像。
+        if url.scheme() != "https" || url.host_str() != Some("github.com") {
+            return None;
+        }
+        let mut response = self
+            .client
+            .get(url)
+            .header(header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        if !matches!(
+            response.url().host_str(),
+            Some(
+                "github.com"
+                    | "release-assets.githubusercontent.com"
+                    | "objects.githubusercontent.com"
+                    | "github-releases.githubusercontent.com"
+            )
+        ) {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if bytes.len() + chunk.len() > MAX_CHECKSUM_BYTES as usize {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8(bytes).ok()?;
+        let single_target = candidate
+            .name
+            .as_deref()
+            .is_some_and(|name| is_single_file_checksum(name, filename));
+        parse_checksum_file(&text, filename, single_target)
     }
 
     pub async fn probe(
@@ -317,9 +427,70 @@ struct ReleaseMetadata {
 #[derive(Deserialize)]
 struct AssetMetadata {
     id: Option<u64>,
+    #[serde(default)]
+    name: Option<String>,
     browser_download_url: String,
     size: u64,
     digest: Option<String>,
+}
+
+fn is_single_file_checksum(asset_name: &str, target: &str) -> bool {
+    let lower = asset_name.to_ascii_lowercase();
+    let target_lower = target.to_ascii_lowercase();
+    lower == format!("{target_lower}.sha256") || lower == format!("{target_lower}.sha256sum")
+}
+
+fn is_checksum_asset(asset_name: &str, target: &str) -> bool {
+    if is_single_file_checksum(asset_name, target) {
+        return true;
+    }
+    matches!(
+        asset_name.to_ascii_lowercase().as_str(),
+        "sha256sums" | "sha256sums.txt" | "checksums.txt" | "sha256.txt" | "checksums-sha256.txt"
+    )
+}
+
+pub(crate) fn parse_checksum_file(
+    text: &str,
+    filename: &str,
+    single_target: bool,
+) -> Option<String> {
+    let is_sha256 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // 支持 `SHA256 (file) = <hex>` 与 `<hex>  [*./]file`
+        if let Some(rest) = line.strip_prefix("SHA256 (") {
+            if let Some((name, hash)) = rest.split_once(") = ") {
+                let hash = hash.trim();
+                if name.trim().eq_ignore_ascii_case(filename) && is_sha256(hash) {
+                    return Some(hash.to_ascii_lowercase());
+                }
+            }
+            continue;
+        }
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let first = parts.next()?.trim();
+        if !is_sha256(first) {
+            continue;
+        }
+        if let Some(rest) = parts.next() {
+            let candidate = rest
+                .trim()
+                .trim_start_matches('*')
+                .trim_start_matches("./")
+                .trim_start_matches(".\\");
+            let basename = candidate.rsplit(['/', '\\']).next().unwrap_or(candidate);
+            if basename.eq_ignore_ascii_case(filename) {
+                return Some(first.to_ascii_lowercase());
+            }
+        } else if single_target {
+            return Some(first.to_ascii_lowercase());
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone)]
@@ -463,4 +634,33 @@ pub fn reject_error_page(bytes: &[u8], html_type: bool, filename: &str) -> Resul
 
 pub fn protocol(message: impl Into<String>) -> DownloadError {
     DownloadError::new(ErrorKind::Protocol, message)
+}
+
+#[cfg(test)]
+mod checksum_tests {
+    use super::*;
+
+    #[test]
+    fn parses_common_release_checksum_formats() {
+        let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let upper = hex.to_ascii_uppercase();
+        let sums = format!("# comment\n{upper}  *dist/app-x64.exe\nSHA256 (other.zip) = {hex}\n");
+        assert_eq!(
+            parse_checksum_file(&sums, "app-x64.exe", false).as_deref(),
+            Some(hex)
+        );
+        assert_eq!(
+            parse_checksum_file(&sums, "other.zip", false).as_deref(),
+            Some(hex)
+        );
+        assert_eq!(parse_checksum_file(&sums, "missing.zip", false), None);
+        assert_eq!(
+            parse_checksum_file(&format!("{upper}\n"), "app-x64.exe", true).as_deref(),
+            Some(hex)
+        );
+        assert_eq!(
+            parse_checksum_file(&format!("{upper}\n"), "app-x64.exe", false),
+            None
+        );
+    }
 }

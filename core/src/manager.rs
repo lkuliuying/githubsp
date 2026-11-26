@@ -82,6 +82,8 @@ mod diagnostic_tests {
 
     pub(super) fn actor(path: &Path) -> Actor {
         let (_, receiver) = mpsc::channel(1);
+        let (progress_tx, progress_rx) = mpsc::channel(64);
+        let (finished_tx, finished_rx) = mpsc::unbounded_channel();
         Actor {
             store: Store::open(path).unwrap(),
             records: Vec::new(),
@@ -93,7 +95,12 @@ mod diagnostic_tests {
             engine: Engine::production().unwrap(),
             emit: Arc::new(|_| {}),
             receiver,
-            active: None,
+            actives: std::collections::BTreeMap::new(),
+            progress_tx,
+            progress_rx,
+            finished_tx,
+            finished_rx,
+            github_token: None,
             closing: false,
             shutdown_waiters: Vec::new(),
             error: None,
@@ -274,6 +281,7 @@ enum Operation {
     DismissSuggestion(String, String),
     Diagnose(ReleaseSource, DiagnosticSource),
     Settings(Settings),
+    SetGithubToken(Option<String>),
     Reorder(Vec<String>, u64),
     Acknowledge,
     AddFavorite(String),
@@ -352,16 +360,12 @@ impl Manager {
         }
         engine.limiter.set(settings.limit_kib);
         engine.connections.set(settings.connections);
+        let current_routes = engine.current_network().routes;
+        let initial_token = engine.current_network().github_token;
         let mut diagnostics: Vec<RouteReport> = store.get_json("diagnostics")?.unwrap_or_default();
         // 删除的镜像不再出现在线路列表里。
-        diagnostics.retain(|report| {
-            engine
-                .network
-                .routes
-                .iter()
-                .any(|route| route.id == report.id)
-        });
-        for route in &engine.network.routes {
+        diagnostics.retain(|report| current_routes.iter().any(|route| route.id == report.id));
+        for route in &current_routes {
             if !diagnostics.iter().any(|r| r.id == route.id) {
                 diagnostics.push(RouteReport {
                     id: route.id.clone(),
@@ -375,6 +379,8 @@ impl Manager {
         }
         let token = CancellationToken::new();
         let (sender, receiver) = mpsc::channel(32);
+        let (progress_tx, progress_rx) = mpsc::channel(64);
+        let (finished_tx, finished_rx) = mpsc::unbounded_channel();
         let actor = Actor {
             store,
             records,
@@ -386,7 +392,12 @@ impl Manager {
             engine,
             emit,
             receiver,
-            active: None,
+            actives: std::collections::BTreeMap::new(),
+            progress_tx,
+            progress_rx,
+            finished_tx,
+            finished_rx,
+            github_token: initial_token,
             closing: false,
             shutdown_waiters: Vec::new(),
             error: None,
@@ -426,6 +437,14 @@ impl Manager {
 
     pub async fn snapshot(&self) -> Result<Snapshot> {
         self.request(Operation::Snapshot).await
+    }
+    pub async fn today_stats(&self, since_ms: u64) -> Result<crate::store::TodayStats> {
+        self.readers
+            .run(move |store, _| store.today_stats(since_ms))
+            .await
+    }
+    pub async fn set_github_token(&self, token: Option<String>) -> Result<Snapshot> {
+        self.request(Operation::SetGithubToken(token)).await
     }
     pub async fn create(&self, url: String, directory: PathBuf) -> Result<Snapshot> {
         self.create_with(url, directory, CreateOptions::default())
@@ -736,14 +755,17 @@ struct DiagnosticRun {
     reply: oneshot::Sender<Result<Snapshot>>,
 }
 
+type FinishedOutcome = (
+    String,
+    std::result::Result<Result<DownloadedFile>, tokio::task::JoinError>,
+);
+
 struct Active {
     id: String,
     token: CancellationToken,
     stop: Option<Action>,
     resume_after_pause: bool,
-    updates: mpsc::Receiver<ProgressMessage>,
-    updates_open: bool,
-    worker: tokio::task::JoinHandle<Result<DownloadedFile>>,
+    worker: tokio::task::JoinHandle<()>,
     elapsed: ExecutionTime,
     last_saved: Instant,
     diagnostic_generation: Option<u64>,
@@ -778,7 +800,12 @@ struct Actor {
     engine: Engine,
     emit: Arc<dyn Fn(Snapshot) + Send + Sync>,
     receiver: mpsc::Receiver<Request>,
-    active: Option<Active>,
+    actives: std::collections::BTreeMap<String, Active>,
+    progress_tx: mpsc::Sender<(String, ProgressMessage)>,
+    progress_rx: mpsc::Receiver<(String, ProgressMessage)>,
+    finished_tx: mpsc::UnboundedSender<FinishedOutcome>,
+    finished_rx: mpsc::UnboundedReceiver<FinishedOutcome>,
+    github_token: Option<String>,
     closing: bool,
     shutdown_waiters: Vec<oneshot::Sender<Result<Snapshot>>>,
     error: Option<String>,
@@ -800,14 +827,22 @@ struct Actor {
 
 enum ActorEvent {
     Request(Option<Request>),
-    Progress(Option<ProgressMessage>),
-    Finished(std::result::Result<Result<DownloadedFile>, tokio::task::JoinError>),
+    Progress(Option<(String, ProgressMessage)>),
+    Finished(Option<FinishedOutcome>),
     Diagnosed(DiagnosticResult),
     Suggested(SuggestionResult),
     Tick,
 }
 
 impl Actor {
+    pub(super) fn has_slot(&self) -> bool {
+        let limit = self
+            .settings
+            .max_concurrent_downloads
+            .clamp(1, Settings::MAX_CONCURRENT_DOWNLOADS) as usize;
+        self.actives.len() < limit
+    }
+
     async fn run(mut self) {
         let mut timer = tokio::time::interval(self.route_ux.policy.tick);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -825,22 +860,14 @@ impl Actor {
                         None => std::future::pending().await,
                     }
                 };
-                if let Some(active) = &mut self.active {
-                    tokio::select! {
-                        request = self.receiver.recv() => ActorEvent::Request(request),
-                        update = active.updates.recv(), if active.updates_open => ActorEvent::Progress(update),
-                        result = &mut active.worker => ActorEvent::Finished(result),
-                        result = diagnostic => ActorEvent::Diagnosed(result),
-                        result = suggestion => ActorEvent::Suggested(result),
-                        _ = timer.tick() => ActorEvent::Tick,
-                    }
-                } else {
-                    tokio::select! {
-                        request = self.receiver.recv() => ActorEvent::Request(request),
-                        result = diagnostic => ActorEvent::Diagnosed(result),
-                        result = suggestion => ActorEvent::Suggested(result),
-                        _ = timer.tick(), if !self.route_ux.recoveries.is_empty() => ActorEvent::Tick,
-                    }
+                let has_active = !self.actives.is_empty();
+                tokio::select! {
+                    request = self.receiver.recv() => ActorEvent::Request(request),
+                    update = self.progress_rx.recv(), if has_active => ActorEvent::Progress(update),
+                    finished = self.finished_rx.recv(), if has_active => ActorEvent::Finished(finished),
+                    result = diagnostic => ActorEvent::Diagnosed(result),
+                    result = suggestion => ActorEvent::Suggested(result),
+                    _ = timer.tick(), if has_active || !self.route_ux.recoveries.is_empty() => ActorEvent::Tick,
                 }
             };
             self.account_recovery_time();
@@ -858,9 +885,12 @@ impl Actor {
                 ActorEvent::Request(None) => {
                     self.token.cancel();
                     self.cancel_suggestion("任务管理器已关闭");
-                    if let Some(active) = self.active.take() {
+                    let actives: Vec<_> = std::mem::take(&mut self.actives).into_values().collect();
+                    for active in &actives {
                         active.token.cancel();
-                        drop(active.updates);
+                    }
+                    self.progress_rx.close();
+                    for active in actives {
                         if let Err(error) = active.worker.await {
                             eprintln!("下载任务退出异常：{error}");
                         }
@@ -873,36 +903,33 @@ impl Actor {
                     }
                     break;
                 }
-                ActorEvent::Progress(Some(message)) => {
-                    let result = self.progress(message.update);
+                ActorEvent::Progress(Some((id, message))) => {
+                    let result = self.progress(&id, message.update);
                     if let Err(error) = &result {
                         self.fail_storage(error);
                     }
                     let _ = message.ack.send(result);
                 }
-                ActorEvent::Progress(None) => {
-                    if let Some(active) = &mut self.active {
-                        active.updates_open = false;
-                    }
-                }
-                ActorEvent::Finished(result) => {
+                ActorEvent::Progress(None) => {}
+                ActorEvent::Finished(Some((id, result))) => {
                     let result = result.unwrap_or_else(|error| {
                         Err(DownloadError::new(
                             ErrorKind::Io,
                             format!("下载工作任务异常：{error}"),
                         ))
                     });
-                    if let Err(error) = self.finish(result) {
+                    if let Err(error) = self.finish(&id, result) {
                         self.fail_storage(&error);
                     }
                 }
+                ActorEvent::Finished(None) => {}
             }
             if self.window_dirty {
                 if let Err(error) = self.refresh_window() {
                     self.fail_storage(&error);
                 }
             }
-            if self.closing && self.active.is_none() && self.diagnostic.is_none() {
+            if self.closing && self.actives.is_empty() && self.diagnostic.is_none() {
                 let snapshot = self.snapshot();
                 let close_error = self.store.close().err().map(|error| error.to_string());
                 for waiter in self.shutdown_waiters.drain(..) {
@@ -916,9 +943,14 @@ impl Actor {
                 }
                 return;
             }
-            if !self.closing && self.error.is_none() && self.active.is_none() {
-                if let Err(error) = self.start_next() {
-                    self.fail_storage(&error);
+            while !self.closing && self.error.is_none() && self.has_slot() {
+                match self.start_next() {
+                    Ok(true) => continue,
+                    Ok(false) => break,
+                    Err(error) => {
+                        self.fail_storage(&error);
+                        break;
+                    }
                 }
             }
         }
@@ -946,7 +978,7 @@ impl Actor {
                 })
                 .map(|record| {
                     let mut task = record.task.clone();
-                    if let Some(active) = self.active.as_ref().filter(|a| a.id == task.id) {
+                    if let Some(active) = self.actives.get(&task.id) {
                         task.details.elapsed_ms = active.elapsed.value_at(Instant::now());
                     }
                     self.project_route_state(&mut task);
@@ -978,7 +1010,7 @@ impl Actor {
     }
 
     fn persist(&mut self, index: usize, mut record: StoredTask) -> Result<()> {
-        if let Some(active) = self.active.as_ref().filter(|a| a.id == record.task.id) {
+        if let Some(active) = self.actives.get(&record.task.id) {
             record.task.details.elapsed_ms = active.elapsed.value_at(Instant::now());
         }
         if self.records[index].task.status != record.task.status {
@@ -999,7 +1031,7 @@ impl Actor {
             }
             self.window_dirty |= old.status.terminal() || record.task.status.terminal();
         }
-        if let Some(active) = self.active.as_mut().filter(|a| a.id == record.task.id) {
+        if let Some(active) = self.actives.get_mut(&record.task.id) {
             active.last_saved = Instant::now();
         }
         if self.records[index].task.status != record.task.status
@@ -1078,7 +1110,7 @@ impl Actor {
     fn fail_storage(&mut self, error: &DownloadError) {
         self.error = Some(format!("任务状态无法可靠保存，已停止调度：{error}"));
         self.cancel_suggestion("任务状态无法可靠保存");
-        if let Some(active) = &self.active {
+        for active in self.actives.values() {
             active.token.cancel();
         }
         self.publish();
@@ -1086,13 +1118,21 @@ impl Actor {
 
     fn tick(&mut self) -> Result<()> {
         self.tick_routes()?;
-        if let Some(active) = &self.active {
-            if active.last_saved.elapsed() >= Duration::from_secs(5) {
-                let index = self.index(&active.id)?;
-                return self.persist(index, self.records[index].clone());
+        let due_ids: Vec<String> = self
+            .actives
+            .values()
+            .filter(|active| active.last_saved.elapsed() >= Duration::from_secs(5))
+            .map(|active| active.id.clone())
+            .collect();
+        if !due_ids.is_empty() {
+            for id in due_ids {
+                if let Ok(index) = self.index(&id) {
+                    self.persist(index, self.records[index].clone())?;
+                }
             }
-            self.publish();
-        } else if !self.route_ux.recoveries.is_empty() {
+            return Ok(());
+        }
+        if !self.actives.is_empty() || !self.route_ux.recoveries.is_empty() {
             self.publish();
         }
         Ok(())
@@ -1143,6 +1183,7 @@ impl Actor {
                 }
             }
             Operation::Settings(settings) => self.update_settings(settings),
+            Operation::SetGithubToken(token) => self.set_github_token(token),
             Operation::Reorder(ids, revision) => self.reorder(ids, revision),
             Operation::Acknowledge => {
                 self.notices.clear();
@@ -1298,7 +1339,7 @@ impl Actor {
         if route.is_some_and(|id| {
             !self
                 .engine
-                .network
+                .current_network()
                 .routes
                 .iter()
                 .any(|route| route.id == id)
@@ -1325,7 +1366,7 @@ impl Actor {
     }
     fn pending_diagnostics(&self) -> Vec<RouteReport> {
         self.engine
-            .network
+            .current_network()
             .routes
             .iter()
             .map(|route| RouteReport {
@@ -1350,7 +1391,7 @@ impl Actor {
             source: origin,
             filename: source.filename.clone(),
         };
-        let network = self.engine.network.clone();
+        let network = self.engine.current_network();
         let token = self.token.clone();
         let worker = tokio::spawn(async move {
             let metadata = network.metadata(&source, &token).await;
@@ -1746,6 +1787,41 @@ impl Actor {
         self.publish();
         Ok(())
     }
+    fn sync_network(&mut self, next_network: crate::network::Network) -> Result<()> {
+        let routes = next_network.routes.clone();
+        self.engine.replace_network(next_network);
+        self.diagnostics
+            .retain(|report| routes.iter().any(|route| route.id == report.id));
+        for route in &routes {
+            if !self.diagnostics.iter().any(|r| r.id == route.id) {
+                self.diagnostics.push(RouteReport {
+                    id: route.id.clone(),
+                    name: route.name.clone(),
+                    checked_at: 0,
+                    bytes_per_second: 0.0,
+                    available: false,
+                    error: Some("尚未检测".into()),
+                });
+            }
+        }
+        self.store.set_json("diagnostics", &self.diagnostics)?;
+        Ok(())
+    }
+
+    fn set_github_token(&mut self, token: Option<String>) -> Result<()> {
+        let cleaned = token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        if self.engine.live_network.is_some() {
+            let next_network = crate::network::Network::production_with_token(
+                &self.settings.network,
+                cleaned.clone(),
+            )?;
+            self.sync_network(next_network)?;
+        }
+        self.github_token = cleaned;
+        self.publish();
+        Ok(())
+    }
+
     fn update_settings(&mut self, settings: Settings) -> Result<()> {
         settings.network.validate()?;
         settings.agent.validate()?;
@@ -1759,6 +1835,12 @@ impl Actor {
             return Err(DownloadError::new(
                 ErrorKind::InvalidInput,
                 "同时连接数只支持 1 至 8",
+            ));
+        }
+        if !(1..=Settings::MAX_CONCURRENT_DOWNLOADS).contains(&settings.max_concurrent_downloads) {
+            return Err(DownloadError::new(
+                ErrorKind::InvalidInput,
+                "同时下载任务数只支持 1 至 3",
             ));
         }
         if !Settings::CHECK_INTERVALS_MS.contains(&settings.watch_interval_ms) {
@@ -1779,7 +1861,15 @@ impl Actor {
                 "附件匹配规则过长，请控制在 200 个字符内",
             ));
         }
+        let network_changed = settings.network != self.settings.network;
         let interval_changed = settings.watch_interval_ms != self.settings.watch_interval_ms;
+        if network_changed && self.engine.live_network.is_some() {
+            let next_network = crate::network::Network::production_with_token(
+                &settings.network,
+                self.github_token.clone(),
+            )?;
+            self.sync_network(next_network)?;
+        }
         self.store.set_json("preferences", &settings)?;
         self.engine.limiter.set(settings.limit_kib);
         self.engine.connections.set(settings.connections);
@@ -1918,7 +2008,7 @@ impl Actor {
         }
         let index = self.index(id)?;
         let mut record = self.records[index].clone();
-        let is_active = self.active.as_ref().is_some_and(|active| active.id == id);
+        let is_active = self.actives.contains_key(id);
         if matches!(action, Action::Pause | Action::Cancel) {
             self.stop_route_work(id);
             record.task.details.retry_info = None;
@@ -1929,7 +2019,7 @@ impl Actor {
                 if record.task.status == TaskStatus::Cancelling {
                     return Ok(());
                 }
-                if let Some(active) = &mut self.active {
+                if let Some(active) = self.actives.get_mut(id) {
                     active.stop = Some(action);
                     active.token.cancel();
                 }
@@ -1963,7 +2053,7 @@ impl Actor {
                 record.task.details.route_failures.clear();
             }
             Action::Resume if record.task.status == TaskStatus::Pausing && is_active => {
-                if let Some(active) = &mut self.active {
+                if let Some(active) = self.actives.get_mut(id) {
                     active.resume_after_pause = true;
                 }
                 return Ok(());
@@ -2011,7 +2101,7 @@ impl Actor {
         self.persist(index, record)
     }
 
-    fn start_next(&mut self) -> Result<()> {
+    fn start_next(&mut self) -> Result<bool> {
         let forced = self.route_ux.first_route.as_ref().and_then(|(id, _)| {
             self.records.iter().position(|record| {
                 record.task.id == *id && record.task.status == TaskStatus::Queued
@@ -2025,7 +2115,7 @@ impl Actor {
             })
             .or_else(|| self.next_recovery())
         else {
-            return Ok(());
+            return Ok(false);
         };
         let mut record = self.records[index].clone();
         record.task.status = TaskStatus::Probing;
@@ -2043,7 +2133,7 @@ impl Actor {
         let engine = self.engine.clone();
         let token = CancellationToken::new();
         let cancel = token.clone();
-        let (reporter, updates) = Reporter::channel();
+        let (reporter, mut updates) = Reporter::channel();
         let id = record.task.id.clone();
         let started = Instant::now();
         let elapsed = ExecutionTime {
@@ -2072,30 +2162,50 @@ impl Actor {
             first_route,
             cooldowns: self.route_ux.cooldowns.clone(),
         };
-        let worker =
-            tokio::spawn(async move { engine.run_with(record, cancel, reporter, options).await });
-        self.active = Some(Active {
-            id,
-            token,
-            stop: None,
-            resume_after_pause: false,
-            updates,
-            updates_open: true,
-            worker,
-            elapsed,
-            last_saved: started,
-            diagnostic_generation,
-            ux,
+        let progress_tx = self.progress_tx.clone();
+        let finished_tx = self.finished_tx.clone();
+        let worker_id = id.clone();
+        let worker = tokio::spawn(async move {
+            let fwd_id = worker_id.clone();
+            let forwarder = tokio::spawn(async move {
+                while let Some(msg) = updates.recv().await {
+                    if progress_tx.send((fwd_id.clone(), msg)).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let outcome =
+                tokio::spawn(
+                    async move { engine.run_with(record, cancel, reporter, options).await },
+                )
+                .await;
+            let _ = forwarder.await;
+            let _ = finished_tx.send((worker_id, outcome));
         });
-        Ok(())
+        self.actives.insert(
+            id.clone(),
+            Active {
+                id,
+                token,
+                stop: None,
+                resume_after_pause: false,
+                worker,
+                elapsed,
+                last_saved: started,
+                diagnostic_generation,
+                ux,
+            },
+        );
+        Ok(true)
     }
 
-    fn progress(&mut self, update: EngineUpdate) -> Result<()> {
-        let Some(active) = &self.active else {
+    fn progress(&mut self, task_id: &str, update: EngineUpdate) -> Result<()> {
+        let Some(active) = self.actives.get(task_id) else {
             return Err(DownloadError::cancelled());
         };
-        let index = self.index(&active.id)?;
+        let index = self.index(task_id)?;
         let stopping = active.stop.is_some();
+        let diagnostic_generation = active.diagnostic_generation;
         let mut record = self.records[index].clone();
         match update {
             EngineUpdate::Cooldown(id, deadline) => {
@@ -2113,15 +2223,15 @@ impl Actor {
             EngineUpdate::Retry(info, wait) => {
                 if !stopping {
                     record.task.details.retry_info = Some(info);
-                    if let Some(active) = &mut self.active {
+                    if let Some(active) = self.actives.get_mut(task_id) {
                         active.ux.retry_deadline = Instant::now().checked_add(wait);
                     }
                 }
             }
             EngineUpdate::SelectedRoute(id, throughput, switching) => {
-                self.cancel_suggestion("下载线路已变化，本次换线建议已失效");
+                self.cancel_suggestion_for(task_id, "下载线路已变化，本次换线建议已失效");
                 record.task.details.route_suggestion = None;
-                if let Some(active) = &mut self.active {
+                if let Some(active) = self.actives.get_mut(task_id) {
                     active.ux.selected = Some((id.clone(), throughput));
                     active.ux.samples = crate::route_policy::SpeedWindow::new(
                         Instant::now(),
@@ -2129,15 +2239,14 @@ impl Actor {
                         self.route_ux.policy.slow_window,
                     );
                 }
+                let routes = self.engine.current_network().routes;
                 record.task.details.retry_info = switching.then(|| crate::model::RetryInfo {
                     phase: "switching".into(),
                     attempt: 1,
                     max_attempts: 3,
                     reason: format!(
-                        "已改用 {}，从头重新下载",
-                        self.engine
-                            .network
-                            .routes
+                        "已改用 {}，继续下载",
+                        routes
                             .iter()
                             .find(|route| route.id == id)
                             .map(|route| route.name.as_str())
@@ -2153,7 +2262,7 @@ impl Actor {
             }
             EngineUpdate::Diagnostics(reports) => {
                 if self.diagnostic.is_none()
-                    && active.diagnostic_generation == Some(self.diagnostic_generation)
+                    && diagnostic_generation == Some(self.diagnostic_generation)
                 {
                     return self.save_diagnostics(
                         reports,
@@ -2175,7 +2284,7 @@ impl Actor {
                 if status != TaskStatus::Downloading {
                     record.task.speed = 0.0;
                     record.task.eta = None;
-                    self.cancel_suggestion("下载阶段已变化，本次换线建议已失效");
+                    self.cancel_suggestion_for(task_id, "下载阶段已变化，本次换线建议已失效");
                     record.task.details.route_suggestion = None;
                 } else if !stopping {
                     if record
@@ -2187,7 +2296,7 @@ impl Actor {
                     {
                         record.task.details.retry_info = None;
                     }
-                    if let Some(active) = &mut self.active {
+                    if let Some(active) = self.actives.get_mut(task_id) {
                         active.ux.retry_deadline = None;
                         active.ux.samples = crate::route_policy::SpeedWindow::new(
                             Instant::now(),
@@ -2199,14 +2308,14 @@ impl Actor {
             }
             EngineUpdate::Checkpoint(checkpoint) => {
                 let downloaded = checkpoint.downloaded();
-                if let Some(active) = &mut self.active {
+                if let Some(active) = self.actives.get_mut(task_id) {
                     active.ux.samples.record(Instant::now(), downloaded);
                 }
                 record.task.speed = if stopping {
                     0.0
                 } else {
-                    self.active
-                        .as_ref()
+                    self.actives
+                        .get(task_id)
                         .and_then(|active| {
                             active
                                 .ux
@@ -2236,8 +2345,8 @@ impl Actor {
         self.persist(index, record)
     }
 
-    fn finish(&mut self, outcome: Result<DownloadedFile>) -> Result<()> {
-        let Some(mut active) = self.active.take() else {
+    fn finish(&mut self, task_id: &str, outcome: Result<DownloadedFile>) -> Result<()> {
+        let Some(mut active) = self.actives.remove(task_id) else {
             return Ok(());
         };
         let index = self.index(&active.id)?;
@@ -2245,7 +2354,7 @@ impl Actor {
         record.task.speed = 0.0;
         record.task.eta = None;
         record.task.details.elapsed_ms = active.elapsed.value_at(Instant::now());
-        self.cancel_suggestion("下载已结束，本次换线未执行");
+        self.cancel_suggestion_for(&active.id, "下载已结束，本次换线未执行");
         record.task.details.route_suggestion = None;
         record.task.details.retry_info = None;
         if let Some(pending) = active.ux.switch.take() {
@@ -2384,8 +2493,8 @@ impl Actor {
                 self.persist(index, record)?;
             }
         }
-        if let Some(active) = &self.active {
-            let id = active.id.clone();
+        let active_ids: Vec<String> = self.actives.keys().cloned().collect();
+        for id in active_ids {
             self.action(&id, Action::Pause)?;
         }
         self.closing = true;

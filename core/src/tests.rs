@@ -291,6 +291,7 @@ impl Fixture {
             probe_timeout: Duration::from_secs(3),
             idle_timeout: Duration::from_millis(300),
             retry_delay: Duration::from_millis(1),
+            github_token: None,
         };
         Self {
             network,
@@ -304,6 +305,7 @@ impl Fixture {
     fn engine(&self) -> Engine {
         Engine {
             network: self.network.clone(),
+            live_network: None,
             limiter: Arc::new(crate::limiter::RateLimiter::default()),
             connections: Arc::default(),
         }

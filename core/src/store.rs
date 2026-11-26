@@ -14,6 +14,13 @@ mod migration;
 #[cfg(test)]
 mod tests;
 
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodayStats {
+    pub completed_count: u64,
+    pub downloaded_bytes: u64,
+}
+
 pub struct Store {
     connection: Connection,
 }
@@ -564,6 +571,27 @@ impl Store {
         }
         Ok(tasks)
     }
+    /// 聚合统计自 `since_ms` 以来完成的任务数与总字节数；不改动 tasks 表结构以维持旧版兼容。
+    pub fn today_stats(&self, since_ms: u64) -> Result<TodayStats> {
+        let since = integer(since_ms)?;
+        let (count, bytes): (i64, i64) = self.connection.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(COALESCE(
+                CAST(json_extract(payload, '$.task.total') AS INTEGER),
+                CAST(json_extract(payload, '$.task.downloaded') AS INTEGER),
+                0
+            )), 0)
+            FROM tasks
+            WHERE status = 'completed'
+              AND COALESCE(CAST(json_extract(payload, '$.task.completedAt') AS INTEGER), created_at) >= ?1",
+            [since],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(TodayStats {
+            completed_count: count.max(0) as u64,
+            downloaded_bytes: bytes.max(0) as u64,
+        })
+    }
+
     pub fn remove_favorite(&self, repository: &str) -> Result<()> {
         self.connection.execute(
             "DELETE FROM favorites WHERE repository=?1 COLLATE NOCASE",
