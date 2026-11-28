@@ -7,9 +7,9 @@
 
 面向 Windows 的 GitHub Release 附件下载工具，使用 **Tauri 2 + React + TypeScript + Rust**，提供安装版和免安装版。
 
-[English](#english) · [下载 v0.5.0](https://github.com/lkuliuying/githubsp/releases/tag/v0.5.0) · [问题反馈](https://github.com/lkuliuying/githubsp/issues)
+[English](#english) · [下载 v0.5.1](https://github.com/lkuliuying/githubsp/releases/tag/v0.5.1) · [问题反馈](https://github.com/lkuliuying/githubsp/issues)
 
-> v0.5.0 在宽屏窗口（≥ 1320px）新增右侧常驻栏，将今日概览、可更新软件、最近完成、快捷选源以及任务/软件详情统一整合至侧栏，不再在宽屏留白或挤压主列表；v0.4.1–v0.4.3 陆续加入剪贴板智能识别、视频简介/帖子杂乱地址提取、仓库改名追踪、纯源码仓库说明及滚轮流畅度修复。更新内容见 [v0.5.0 发布说明](docs/releases/v0.5.0.md)，早期版本见 [v0.4.0](docs/releases/v0.4.0.md) 与 [v0.3.1](docs/releases/v0.3.1.md)。
+> v0.5.1 支持同时下载多个任务、网络设置保存后立即生效、SOCKS5 代理和可选的 GitHub Token，并修复了一批下载、设置和界面问题，见 [v0.5.1 发布说明](docs/releases/v0.5.1.md)。v0.5.0 在宽屏窗口（≥ 1320px）新增右侧常驻栏，将今日概览、可更新软件、最近完成、快捷选源以及任务/软件详情统一整合至侧栏，不再在宽屏留白或挤压主列表；v0.4.1–v0.4.3 陆续加入剪贴板智能识别、视频简介/帖子杂乱地址提取、仓库改名追踪、纯源码仓库说明及滚轮流畅度修复。更新内容见 [v0.5.0 发布说明](docs/releases/v0.5.0.md)，早期版本见 [v0.4.0](docs/releases/v0.4.0.md) 与 [v0.3.1](docs/releases/v0.3.1.md)。
 
 当前桌面版包含按[功能迭代方案](docs/design/2026-11-08-feature-expansion-plan.md)完成的 M0–M4：附件偏好与代理设置、[Harness 原生插件及 MCP](docs/agent-integration.md)、更新中心、软件文件库和关注清单迁移。开发期间的本地阶段记录（当时编号为 v0.3.2–v0.7.0，均未发布）保存在 [docs/milestones](docs/milestones/README.md)。
 
@@ -19,10 +19,10 @@
 
 | 版本 | 当前源码版本 | 后续开发与维护 |
 | --- | --- | --- |
-| 桌面版 `GitHubSP` | v0.5.0 | 本仓库 [lkuliuying/githubsp](https://github.com/lkuliuying/githubsp)；维护 Tauri、Rust 核心和本机 Agent 服务 |
+| 桌面版 `GitHubSP` | v0.5.1 | 本仓库 [lkuliuying/githubsp](https://github.com/lkuliuying/githubsp)；维护 Tauri、Rust 核心和本机 Agent 服务 |
 | DSH 插件版 `dsh-githubsp` | v0.7.2 | 独立仓库 [lkuliuying/dsh-githubsp](https://github.com/lkuliuying/dsh-githubsp)；维护插件设置、工具、MCP、Skill 和插件打包 |
 
-两端独立迭代版本号。`integrations/agent-tools` 仅保留拆分时快照，插件后续修改在独立仓库完成；插件仍需配套桌面进程，不能独立下载。桌面 v0.5.0 没有改动本机 Agent 接口，插件 v0.7.2 可继续使用。
+两端独立迭代版本号。`integrations/agent-tools` 仅保留拆分时快照，插件后续修改在独立仓库完成；插件仍需配套桌面进程，不能独立下载。桌面 v0.5.1 的本机 Agent 接口保持兼容，插件 v0.7.2 可继续使用。
 
 ![下载队列：顶部快速下载栏，粘贴链接即可下载](docs/images/queue.png)
 
@@ -55,14 +55,14 @@ https://github.com/{owner}/{repo}/releases/latest/download/{filename}
 
 | 文件 | 使用方式 |
 | --- | --- |
-| [GitHubSP-v0.5.0-windows-x64-Setup.exe](https://github.com/lkuliuying/githubsp/releases/download/v0.5.0/GitHubSP-v0.5.0-windows-x64-Setup.exe) | 当前用户安装；缺失 WebView2 时下载并安装 Evergreen Runtime。 |
-| [GitHubSP-v0.5.0-windows-x64-Portable.zip](https://github.com/lkuliuying/githubsp/releases/download/v0.5.0/GitHubSP-v0.5.0-windows-x64-Portable.zip) | 解压完整目录后运行 `GitHubSP.exe`；需要系统已有 WebView2。 |
+| [GitHubSP-v0.5.1-windows-x64-Setup.exe](https://github.com/lkuliuying/githubsp/releases/download/v0.5.1/GitHubSP-v0.5.1-windows-x64-Setup.exe) | 当前用户安装；缺失 WebView2 时下载并安装 Evergreen Runtime。 |
+| [GitHubSP-v0.5.1-windows-x64-Portable.zip](https://github.com/lkuliuying/githubsp/releases/download/v0.5.1/GitHubSP-v0.5.1-windows-x64-Portable.zip) | 解压完整目录后运行 `GitHubSP.exe`；需要系统已有 WebView2。 |
 | `SHA256SUMS.txt` | 对照文件名校验安装包和 ZIP 的 SHA-256。 |
 
 试用前退出旧版。普通免安装模式默认仍使用 `%LOCALAPPDATA%\com.githubsp.desktop`，并遵循已保存的数据位置；免安装不等于数据随程序移动。需要随身数据时，可在 exe 旁创建空文件 `portable-mode.flag`；独立测试可使用 `--data-dir <绝对路径>`。具体规则、备份及恢复见 [数据与存储](docs/data-storage.md)。
 
 ```powershell
-Get-FileHash .\GitHubSP-v0.5.0-windows-x64-Portable.zip -Algorithm SHA256
+Get-FileHash .\GitHubSP-v0.5.1-windows-x64-Portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 .\GitHubSP.exe --data-dir "F:\GitHubSP-试用"
 ```
@@ -137,7 +137,7 @@ GitHubSP 自有代码使用 [MIT 许可](LICENSE)。页面骨架与动效改编�
 
 GitHubSP is a Windows GitHub Release asset downloader built with **Tauri 2, React, TypeScript and Rust**. Its home page is the download queue with a quick-download bar for pasted links. "My Software" lists each project with the downloaded and latest versions and offers one-click updates. It also provides pause/resume, completed history, a single smart input for repository pages or asset links, route diagnostics under network settings, and searchable settings.
 
-The current Tauri source produces an NSIS installer and a portable ZIP. Both use WebView2; the installer can download the runtime when missing, while the lightweight ZIP needs an existing runtime. Version v0.5.0 publishes both formats on GitHub Releases. Historical v0.3.0 assets use Slint.
+The current Tauri source produces an NSIS installer and a portable ZIP. Both use WebView2; the installer can download the runtime when missing, while the lightweight ZIP needs an existing runtime. Version v0.5.1 publishes both formats on GitHub Releases. Historical v0.3.0 assets use Slint.
 
 Exit older versions before running a build. Portable normally shares the configured application data directory; `portable-mode.flag` beside the executable selects a local `data/` directory, and `--data-dir <absolute path>` selects isolated test data. Private repositories, Git clone, auto-generated source archives and automatic installation are not supported.
 
