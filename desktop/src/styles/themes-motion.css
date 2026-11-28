@@ -1,0 +1,621 @@
+/* ===== 主题色（新一轮第三批）：每种主题色重新定义强调色相关变量，浅色/深色各一套 ===== */
+:root[data-accent="blue"] {
+  --accent: #2563eb;
+  --accent-on: #fff;
+  --accent-soft: #e8effd;
+  --progress: #2563eb;
+  --link: #2563eb;
+  --info: #2563eb;
+  --info-soft: #e8effd;
+}
+:root[data-accent="teal"] {
+  --accent: #0f766e;
+  --accent-on: #fff;
+  --accent-soft: #e3f3f1;
+  --progress: #0f8f85;
+  --link: #0f766e;
+  --info: #0f766e;
+  --info-soft: #e3f3f1;
+}
+:root[data-accent="purple"] {
+  --accent: #6247d4;
+  --accent-on: #fff;
+  --accent-soft: #eeeafc;
+  --progress: #6d54e0;
+  --link: #6247d4;
+  --info: #6247d4;
+  --info-soft: #eeeafc;
+}
+:root[data-accent="graphite"] {
+  --accent: #202124;
+  --accent-on: #fff;
+  --accent-soft: #ededf0;
+  --progress: #2563eb;
+  --link: #2563eb;
+  --info: #2563eb;
+  --info-soft: #edf4ff;
+}
+:root.dark[data-accent="blue"] {
+  --accent: #6ea8fe;
+  --accent-on: #0b1526;
+  --accent-soft: #22314d;
+  --progress: #6ea8fe;
+  --link: #8bbfff;
+  --info: #8bbfff;
+  --info-soft: #22324a;
+}
+:root.dark[data-accent="teal"] {
+  --accent: #4fc7b5;
+  --accent-on: #06201c;
+  --accent-soft: #1d3a36;
+  --progress: #4fc7b5;
+  --link: #6fd6c6;
+  --info: #6fd6c6;
+  --info-soft: #1d3a36;
+}
+:root.dark[data-accent="purple"] {
+  --accent: #a796f7;
+  --accent-on: #1a1433;
+  --accent-soft: #2e2950;
+  --progress: #a796f7;
+  --link: #b9abff;
+  --info: #b9abff;
+  --info-soft: #2e2950;
+}
+:root.dark[data-accent="graphite"] {
+  --accent: #ededf1;
+  --accent-on: #1a1a1e;
+  --accent-soft: #303036;
+  --progress: #8bbfff;
+  --link: #8bbfff;
+  --info: #8bbfff;
+  --info-soft: #22324a;
+}
+.nav-item.active > svg {
+  color: var(--accent);
+}
+.accent-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.accent-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+}
+.accent-swatch > i {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--swatch);
+}
+.accent-swatch:hover {
+  background: var(--surface-hover);
+}
+.accent-swatch[aria-checked="true"] {
+  border-color: var(--swatch);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--swatch) 25%, transparent);
+  font-weight: 600;
+}
+[data-swatch="blue"] { --swatch: #2563eb; }
+[data-swatch="teal"] { --swatch: #0f766e; }
+[data-swatch="purple"] { --swatch: #6247d4; }
+[data-swatch="graphite"] { --swatch: #3f3f46; }
+.dark [data-swatch="blue"] { --swatch: #6ea8fe; }
+.dark [data-swatch="teal"] { --swatch: #4fc7b5; }
+.dark [data-swatch="purple"] { --swatch: #a796f7; }
+.dark [data-swatch="graphite"] { --swatch: #d4d4d8; }
+
+/* ===== 动效（新一轮第三批）：时长与曲线参考 Fluent 2，进入用先快后慢，控制在 300ms 内 ===== */
+:root {
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-slow: 280ms;
+  --ease-out: cubic-bezier(0.1, 0.9, 0.2, 1);
+}
+.button,
+.tabs button,
+.nav-item,
+.settings-nav .settings-tabs > button,
+.menu-list button,
+.segmented button,
+.sw-tabs button,
+.accent-swatch,
+.quick-download,
+.input,
+select {
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+.button:not(:disabled):active {
+  transform: scale(0.98);
+}
+.task-row,
+.sw-row,
+.update-row,
+.asset-row {
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.page-frame:not([hidden]) {
+  animation: page-in var(--dur-base) var(--ease-out);
+}
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.inspector {
+  animation: panel-in var(--dur-base) var(--ease-out);
+}
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.menu-list {
+  transform-origin: top right;
+  animation: menu-in 150ms var(--ease-out);
+}
+.menu-list.is-up {
+  transform-origin: bottom right;
+}
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.modal-overlay {
+  animation: fade-in var(--dur-base) var(--ease-out);
+}
+.modal {
+  animation: dialog-in var(--dur-base) var(--ease-out);
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.toast {
+  animation: toast-in var(--dur-base) var(--ease-out);
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%);
+  }
+}
+.notice-panel {
+  animation: panel-in var(--dur-base) var(--ease-out);
+}
+/* 新加入的任务：从上方滑入并短暂高亮，提示「已经加进来了」。 */
+.task-row.is-new {
+  animation: row-in 1600ms var(--ease-out);
+}
+@keyframes row-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px);
+    background-color: var(--accent-soft);
+  }
+  15% {
+    opacity: 1;
+    transform: none;
+    background-color: var(--accent-soft);
+  }
+  55% {
+    background-color: var(--accent-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+/* 消息提示放在顶部（标题栏下方），比底部更容易看到 */
+.toast {
+  top: 62px;
+  bottom: auto;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%);
+  }
+}
+
+/* ===== 界面升级第一批：选中底色滑动、复制反馈（参考 cult-ui direction-aware-tabs / copy-button，MIT） ===== */
+.tabs,
+.segmented,
+.sw-tabs {
+  position: relative;
+}
+.tab-thumb {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  z-index: 0;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+.tabs > button,
+.segmented > button,
+.sw-tabs > button {
+  position: relative;
+  z-index: 1;
+}
+/* 有滑块时，选中项自身不再画底色，改由滑块承担。 */
+.tabs > .tab-thumb {
+  border-radius: 5px;
+  background: var(--accent-soft);
+}
+.tabs > .tab-thumb ~ button.selected:not(:hover) {
+  background: transparent;
+}
+.segmented > .tab-thumb {
+  top: 2px;
+  bottom: 2px;
+  border-radius: 5px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px #00000014;
+}
+.segmented > .tab-thumb ~ button.selected {
+  background: transparent;
+  box-shadow: none;
+}
+.sw-tabs > .tab-thumb {
+  top: auto;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.sw-tabs > .tab-thumb ~ button.selected {
+  border-bottom-color: transparent;
+}
+
+.copy-icon {
+  display: inline-grid;
+  flex: none;
+}
+.copy-icon > svg {
+  grid-area: 1 / 1;
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out);
+}
+.copy-icon > svg:last-child,
+.copy-button.is-copied .copy-icon > svg:first-child {
+  opacity: 0;
+  transform: scale(0.5);
+}
+.copy-button.is-copied .copy-icon > svg:last-child {
+  opacity: 1;
+  transform: none;
+  color: var(--success);
+}
+.copy-label {
+  display: inline-grid;
+}
+.copy-label > span {
+  grid-area: 1 / 1;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.copy-label > span[aria-hidden="true"] {
+  opacity: 0;
+}
+.detail-copyable {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+.detail-copyable > span {
+  min-width: 0;
+  flex: 1;
+}
+.button.copy-inline {
+  width: 24px;
+  min-height: 24px;
+  height: 24px;
+  margin-top: -1px;
+  color: var(--muted);
+}
+.button.copy-inline:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+/* ===== 界面升级第二批：拖动排序、限速弹窗、滚动数字（参考 cult-ui sortable-list / popover-form / rolling-number，MIT） ===== */
+.task-row[data-sortable] {
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    transform var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out);
+}
+.task-row.is-dragging {
+  z-index: 3;
+  transition: box-shadow var(--dur-base) var(--ease-out);
+  background: var(--surface);
+  border-radius: 8px;
+  box-shadow:
+    0 10px 28px #0000001f,
+    0 0 0 1px var(--border);
+  cursor: grabbing;
+}
+.dark .task-row.is-dragging {
+  box-shadow:
+    0 10px 28px #00000066,
+    0 0 0 1px var(--border);
+}
+.drag-handle {
+  /* 盖在整行可点的名称按钮（::after 铺满整行）之上，否则按不到把手。 */
+  position: relative;
+  z-index: 1;
+  display: grid !important;
+  place-items: center;
+  cursor: grab;
+  touch-action: none;
+  color: inherit;
+}
+.task-row.is-dragging .drag-handle {
+  cursor: grabbing;
+}
+.drag-handle > svg {
+  grid-area: 1 / 1;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.drag-handle > svg:last-child,
+.task-row:hover .drag-handle:not(:disabled) > svg:first-child,
+.drag-handle:focus-visible > svg:first-child,
+.task-row.is-dragging .drag-handle > svg:first-child {
+  opacity: 0;
+}
+.task-row:hover .drag-handle:not(:disabled) > svg:last-child,
+.drag-handle:focus-visible > svg:last-child,
+.task-row.is-dragging .drag-handle > svg:last-child {
+  opacity: 1;
+}
+.drag-handle:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 1px;
+}
+
+.limit-popover {
+  position: relative;
+}
+.header-limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  margin: -3px -7px;
+  border-radius: 6px;
+  color: var(--muted);
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+.header-limit.is-limited {
+  color: var(--warning);
+}
+.header-limit:hover:not(:disabled),
+.header-limit[aria-expanded="true"] {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+.limit-panel {
+  position: absolute;
+  right: -8px;
+  top: calc(100% + 10px);
+  z-index: 40;
+  width: 336px;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  color: var(--ink);
+  white-space: normal;
+  transform-origin: top right;
+  animation: menu-in 160ms var(--ease-out);
+}
+.limit-panel form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: opacity var(--dur-base) var(--ease-out),
+    filter var(--dur-base) var(--ease-out);
+}
+.limit-panel label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.limit-presets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+.limit-presets button {
+  padding: 4px 0;
+  white-space: nowrap;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--muted);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  transition: background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+.limit-presets button:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--surface-hover);
+}
+.limit-presets button.selected {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: transparent;
+  font-weight: 500;
+}
+.limit-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.limit-field .input {
+  flex: 1;
+  height: 32px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.limit-field .input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.limit-unit {
+  font-size: 13px;
+  color: var(--muted);
+}
+.limit-hint,
+.limit-error {
+  margin: 0;
+  white-space: normal;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.limit-error {
+  color: var(--danger);
+}
+/* 应用成功：表单淡出，中间浮出对勾（参考 popover-form 的成功态）。 */
+.limit-success {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--success);
+  pointer-events: none;
+}
+.limit-success:empty {
+  display: none;
+}
+.limit-success svg {
+  animation: dialog-in var(--dur-base) var(--ease-out);
+}
+.limit-panel.is-done form {
+  opacity: 0.08;
+  filter: blur(1px);
+}
+
+/* 滚动数字：每位一个 0–9 竖条，按 --digit 移到目标位置。 */
+.rolling-number {
+  position: relative;
+  display: inline-flex;
+}
+.rolling-digits {
+  display: inline-flex;
+  height: 1.25em;
+  line-height: 1.25em;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+.rolling-digit::before {
+  content: "0\A 1\A 2\A 3\A 4\A 5\A 6\A 7\A 8\A 9";
+  display: block;
+  white-space: pre;
+  text-align: center;
+  transform: translateY(calc(var(--digit) * -1.25em));
+  transition: transform var(--dur-slow) cubic-bezier(0.34, 1.3, 0.64, 1);
+}
+
+/* 悬浮提示：样式跟随主题，减少动效时直接出现。 */
+.tooltip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 200;
+  max-width: 260px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--surface);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  box-shadow: 0 4px 14px #0002;
+  opacity: 0;
+}
+.tooltip[data-ready="true"] {
+  animation: tooltip-in 0.12s ease-out forwards;
+}
+@keyframes tooltip-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 只有源代码时的两个入口按钮 */
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.catalog-renamed {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+

@@ -2,9 +2,9 @@
 
 ## 仓库与版本边界
 
-DSH 插件已拆分至 [lkuliuying/dsh-githubsp](https://github.com/lkuliuying/dsh-githubsp)，后续插件源码、测试、设置、MCP、Skill 和打包在该仓库维护，当前版本为 v0.7.2。本仓库继续维护桌面 v0.7.0 的 Tauri 界面、下载核心和本机 Agent 服务；两端版本号独立迭代。
+DSH 插件已拆分至 [lkuliuying/dsh-githubsp](https://github.com/lkuliuying/dsh-githubsp)，后续插件源码、测试、设置、MCP、Skill 和打包在该仓库维护，当前版本为 v0.7.2。本仓库继续维护桌面端（当前源码版本 v0.5.0，沿用本地阶段 v0.7.0 验证通过的同版 Agent 命名管道协议）的 Tauri 界面、下载核心和本机 Agent 服务；两端版本号独立迭代。
 
-本文件保留桌面接口约定和拆分前联调记录，`integrations/agent-tools` 及旧插件打包脚本仅保留拆分快照。插件开发与当前兼容限制以[插件仓库 README](https://github.com/lkuliuying/dsh-githubsp) 为准。本次仅推送插件仓库，桌面 v0.7.0 仍未推送或发布。
+本文件保留桌面接口约定和拆分前联调记录，`integrations/agent-tools` 及旧插件打包脚本仅保留拆分快照。插件开发与当前兼容限制以[插件仓库 README](https://github.com/lkuliuying/dsh-githubsp) 为准。
 
 ## 原生插件 v0.7.2 的设置入口
 

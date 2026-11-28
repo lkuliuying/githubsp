@@ -1,7 +1,7 @@
 use crate::{
     error::{DownloadError, ErrorKind, Result},
     model::{now_ms, ApiStatus},
-    network::Network,
+    network::{Network, SharedNetwork},
     source::{parse_release_url, parse_resource, Resource},
 };
 use reqwest::{header, StatusCode};
@@ -81,8 +81,21 @@ struct Cached {
 #[derive(Default)]
 struct Cache {
     entries: HashMap<String, Cached>,
+    inflight: HashMap<String, std::sync::Weak<tokio::sync::watch::Sender<bool>>>,
     next_allowed: u64,
     status: ApiStatus,
+    auth_generation: u64,
+}
+
+impl Cache {
+    fn sync_auth(&mut self, auth_generation: u64) {
+        if self.auth_generation != auth_generation {
+            *self = Self {
+                auth_generation,
+                ..Self::default()
+            };
+        }
+    }
 }
 
 /// 预览时查询附件大小的结果；查不到时不影响下载，留到下载时确定。
@@ -95,13 +108,17 @@ pub enum AssetSize {
 
 #[derive(Clone)]
 pub struct Catalog {
-    network: Network,
+    network: SharedNetwork,
     cache: Arc<Mutex<Cache>>,
     token: CancellationToken,
 }
 
 impl Catalog {
     pub fn new(network: Network) -> Self {
+        Self::new_shared(SharedNetwork::new(network))
+    }
+
+    pub fn new_shared(network: SharedNetwork) -> Self {
         Self {
             network,
             cache: Arc::new(Mutex::new(Cache::default())),
@@ -124,9 +141,9 @@ impl Catalog {
         &self,
         source: &crate::source::ReleaseSource,
     ) -> Option<std::result::Result<u64, ()>> {
-        let route = self.network.routes.first()?;
-        let request = self
-            .network
+        let network = self.network.current();
+        let route = network.routes.first()?;
+        let request = network
             .client
             .get(route.url(source))
             .header(reqwest::header::ACCEPT_ENCODING, "identity")
@@ -156,49 +173,86 @@ impl Catalog {
         }
     }
     pub async fn next_allowed(&self) -> u64 {
-        self.cache.lock().await.next_allowed
+        let mut cache = self.cache.lock().await;
+        cache.sync_auth(self.network.current_with_auth_generation().1);
+        cache.next_allowed
     }
 
     /// 最近一次 GitHub 接口/Atom 调用的配额状态。
     pub async fn api_status(&self) -> ApiStatus {
-        self.cache.lock().await.status.clone()
+        self.api_status_with_auth_generation().await.0
+    }
+
+    pub(crate) async fn api_status_with_auth_generation(&self) -> (ApiStatus, u64) {
+        let mut cache = self.cache.lock().await;
+        cache.sync_auth(self.network.current_with_auth_generation().1);
+        (cache.status.clone(), cache.auth_generation)
     }
 
     async fn get(&self, path: &[&str], query: &[(&str, String)]) -> Result<serde_json::Value> {
         if self.token.is_cancelled() {
             return Err(DownloadError::cancelled());
         }
-        let mut url = Url::parse(&self.network.api_base)
-            .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "官方接口配置错误"))?;
-        url.path_segments_mut()
-            .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "官方接口地址无效"))?
-            .extend(path);
-        if !query.is_empty() {
-            url.query_pairs_mut()
-                .extend_pairs(query.iter().map(|(k, v)| (*k, v)));
-        }
-        let key = url.to_string();
-        // 持锁执行请求，使目录、收藏和自身更新共享串行调度与限流窗口。
-        let mut cache = tokio::select! { _ = self.token.cancelled() => return Err(DownloadError::cancelled()), cache = self.cache.lock() => cache };
-        if self.token.is_cancelled() {
-            return Err(DownloadError::cancelled());
-        }
-        let now = now_ms();
-        if let Some(cached) = cache.entries.get(&key) {
-            if now.saturating_sub(cached.checked) < 60_000 {
-                return Ok(cached.body.clone());
+        // 按 URL 去重并发中的重复请求（singleflight），同时允许不同仓库的请求无锁并发执行。
+        let (network, auth_generation, url, key, etag, inflight_tx) = loop {
+            let wait_rx = {
+                let mut cache = tokio::select! {
+                    _ = self.token.cancelled() => return Err(DownloadError::cancelled()),
+                    cache = self.cache.lock() => cache,
+                };
+                if self.token.is_cancelled() {
+                    return Err(DownloadError::cancelled());
+                }
+                let (network, auth_generation) = self.network.current_with_auth_generation();
+                cache.sync_auth(auth_generation);
+                let mut url = Url::parse(&network.api_base)
+                    .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "官方接口配置错误"))?;
+                url.path_segments_mut()
+                    .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "官方接口地址无效"))?
+                    .extend(path);
+                if !query.is_empty() {
+                    url.query_pairs_mut()
+                        .extend_pairs(query.iter().map(|(k, v)| (*k, v)));
+                }
+                let key = url.to_string();
+                let now = now_ms();
+                if let Some(cached) = cache.entries.get(&key) {
+                    if now.saturating_sub(cached.checked) < 60_000 {
+                        return Ok(cached.body.clone());
+                    }
+                }
+                if cache.next_allowed > now {
+                    return Err(rate_error(cache.next_allowed - now));
+                }
+                if let Some(existing) = cache.inflight.get(&key).and_then(|w| w.upgrade()) {
+                    Some(existing.subscribe())
+                } else {
+                    let (tx, _) = tokio::sync::watch::channel(false);
+                    let tx = Arc::new(tx);
+                    cache.inflight.insert(key.clone(), Arc::downgrade(&tx));
+                    let etag = cache.entries.get(&key).and_then(|v| v.etag.clone());
+                    break (network, auth_generation, url, key, etag, tx);
+                }
+            };
+            if let Some(mut rx) = wait_rx {
+                tokio::select! {
+                    _ = self.token.cancelled() => return Err(DownloadError::cancelled()),
+                    _ = rx.changed() => {}
+                }
             }
-        }
-        if cache.next_allowed > now {
-            return Err(rate_error(cache.next_allowed - now));
-        }
-        let mut request = self
-            .network
-            .client
-            .get(url.clone())
-            .header(header::ACCEPT, "application/vnd.github+json");
-        if let Some(etag) = cache.entries.get(&key).and_then(|v| v.etag.as_ref()) {
+        };
+        let mut request = network.apply_api_auth(
+            network
+                .client
+                .get(url.clone())
+                .header(header::ACCEPT, "application/vnd.github+json"),
+        );
+        if let Some(etag) = etag.as_deref() {
             request = request.header(header::IF_NONE_MATCH, etag);
+        }
+        enum Outcome {
+            NotModified,
+            Body(serde_json::Value, Option<String>),
         }
         let operation = async {
             let mut response = request.send().await?;
@@ -209,24 +263,22 @@ impl Catalog {
                 ));
             }
             let status = response.status();
-            cache.status.remaining = response
+            let remaining = response
                 .headers()
                 .get("x-ratelimit-remaining")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse().ok());
-            cache.status.limit = response
+            let limit = response
                 .headers()
                 .get("x-ratelimit-limit")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse().ok());
-            cache.status.reset_at = response
+            let reset_at = response
                 .headers()
                 .get("x-ratelimit-reset")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse::<u64>().ok())
                 .map(|v| v.saturating_mul(1000));
-            cache.status.updated_at = Some(now_ms());
-            cache.status.source = Some("api".into());
             let retry_after = response
                 .headers()
                 .get(header::RETRY_AFTER)
@@ -236,32 +288,41 @@ impl Catalog {
                 .headers()
                 .get("x-ratelimit-remaining")
                 .is_some_and(|v| v == "0");
-            if matches!(
+            let rate_delay = if matches!(
                 status,
                 StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN
             ) || retry_after.is_some()
                 || exhausted
             {
-                let reset = response
-                    .headers()
-                    .get("x-ratelimit-reset")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .map(|v| v.saturating_mul(1000).saturating_sub(now_ms()));
-                let delay = retry_after.or(reset).unwrap_or(60_000).max(1_000);
-                cache.next_allowed = now_ms().saturating_add(delay);
-                cache.status.error = Some(rate_error(delay).message);
+                let reset = reset_at.map(|v| v.saturating_sub(now_ms()));
+                Some(retry_after.or(reset).unwrap_or(60_000).max(1_000))
+            } else {
+                None
+            };
+            {
+                let mut cache = self.cache.lock().await;
+                if auth_generation != self.network.current_with_auth_generation().1 {
+                    return Err(DownloadError::cancelled());
+                }
+                cache.status.remaining = remaining;
+                cache.status.limit = limit;
+                cache.status.reset_at = reset_at;
+                cache.status.updated_at = Some(now_ms());
+                cache.status.source = Some("api".into());
+                if let Some(delay) = rate_delay {
+                    cache.next_allowed = cache.next_allowed.max(now_ms().saturating_add(delay));
+                    cache.status.error = Some(rate_error(delay).message);
+                } else {
+                    cache.status.error = None;
+                }
+            }
+            if let Some(delay) = rate_delay {
                 if !status.is_success() && status != StatusCode::NOT_MODIFIED {
                     return Err(rate_error(delay));
                 }
-            } else {
-                cache.status.error = None;
             }
             if status == StatusCode::NOT_MODIFIED {
-                if let Some(cached) = cache.entries.get_mut(&key) {
-                    cached.checked = now_ms();
-                    return Ok(cached.body.clone());
-                }
+                return Ok(Outcome::NotModified);
             }
             if status == StatusCode::NOT_FOUND {
                 return Err(DownloadError::new(
@@ -278,7 +339,7 @@ impl Catalog {
                     ),
                 ));
             }
-            let etag = response
+            let response_etag = response
                 .headers()
                 .get(header::ETAG)
                 .and_then(|v| v.to_str().ok())
@@ -292,25 +353,54 @@ impl Catalog {
             }
             let body: serde_json::Value = serde_json::from_slice(&bytes)
                 .map_err(|_| DownloadError::new(ErrorKind::Protocol, "官方接口返回了无效数据"))?;
-            if cache.entries.len() >= 128 {
-                cache
-                    .entries
-                    .retain(|_, v| now_ms().saturating_sub(v.checked) < 60_000);
-                if cache.entries.len() >= 128 {
-                    cache.entries.clear();
+            Ok(Outcome::Body(body, response_etag))
+        };
+        let outcome = tokio::select! {
+            _ = self.token.cancelled() => return Err(DownloadError::cancelled()),
+            result = tokio::time::timeout(Duration::from_secs(15), operation) => {
+                result.map_err(|_| DownloadError::new(ErrorKind::Network, "GitHub 官方接口请求超时"))??
+            }
+        };
+        let mut cache = self.cache.lock().await;
+        if auth_generation != self.network.current_with_auth_generation().1 {
+            return Err(DownloadError::cancelled());
+        }
+        cache.inflight.remove(&key);
+        let result = match outcome {
+            Outcome::NotModified => {
+                if let Some(cached) = cache.entries.get_mut(&key) {
+                    cached.checked = now_ms();
+                    Ok(cached.body.clone())
+                } else {
+                    Err(DownloadError::new(
+                        ErrorKind::Network,
+                        "缓存已失效，请稍后重试",
+                    ))
                 }
             }
-            cache.entries.insert(
-                key,
-                Cached {
-                    body: body.clone(),
-                    etag,
-                    checked: now_ms(),
-                },
-            );
-            Ok(body)
+            Outcome::Body(body, response_etag) => {
+                if cache.entries.len() >= 128 {
+                    cache
+                        .entries
+                        .retain(|_, v| now_ms().saturating_sub(v.checked) < 60_000);
+                    if cache.entries.len() >= 128 {
+                        cache.entries.clear();
+                    }
+                }
+                cache.entries.insert(
+                    key,
+                    Cached {
+                        body: body.clone(),
+                        etag: response_etag,
+                        checked: now_ms(),
+                    },
+                );
+                Ok(body)
+            }
         };
-        tokio::select! { _ = self.token.cancelled() => Err(DownloadError::cancelled()), result = tokio::time::timeout(Duration::from_secs(15), operation) => result.map_err(|_| DownloadError::new(ErrorKind::Network, "GitHub 官方接口请求超时"))? }
+        drop(cache);
+        let _ = inflight_tx.send(true);
+        result
     }
 
     pub async fn browse(
@@ -554,20 +644,23 @@ impl Catalog {
         let repository = resource.repository()?;
         let url = Url::parse(&format!("https://github.com/{repository}/releases.atom"))
             .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "仓库地址无效"))?;
+        let (network, auth_generation) = self.network.current_with_auth_generation();
         let operation = async {
-            let mut response = self
-                .network
+            let mut response = network
                 .client
-                .get(url)
+                .get(url.clone())
                 .header(
                     header::ACCEPT,
                     "application/atom+xml, application/xml;q=0.9",
                 )
                 .send()
-                .await
-                .map_err(|error| {
-                    DownloadError::new(ErrorKind::Network, format!("Atom 请求失败：{error}"))
-                })?;
+                .await?;
+            if response.url().origin() != url.origin() {
+                return Err(DownloadError::new(
+                    ErrorKind::Protocol,
+                    "版本源发生非官方重定向",
+                ));
+            }
             if response.status() == StatusCode::NOT_FOUND {
                 return Err(DownloadError::new(
                     ErrorKind::NotFound,
@@ -596,6 +689,10 @@ impl Catalog {
             result = tokio::time::timeout(Duration::from_secs(15), operation) => result.map_err(|_| DownloadError::new(ErrorKind::Network, "GitHub 版本源请求超时"))?
         };
         let mut cache = self.cache.lock().await;
+        if auth_generation != self.network.current_with_auth_generation().1 {
+            return result;
+        }
+        cache.sync_auth(auth_generation);
         cache.status.updated_at = Some(now_ms());
         match &result {
             Ok(_) => {
@@ -697,6 +794,7 @@ fn hints(name: &str) -> Vec<String> {
 
 /// 把 `YYYY-MM-DDTHH:MM:SSZ` 或带小数/偏移的时间转换为 Unix 毫秒。
 fn parse_timestamp(value: &str) -> Option<u64> {
+    let value = value.trim();
     let bytes = value.as_bytes();
     if bytes.len() < 19 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' {
         return None;
@@ -706,22 +804,53 @@ fn parse_timestamp(value: &str) -> Option<u64> {
     };
     let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
     let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
         return None;
     }
-    let days = days_from_civil(year, month, day);
-    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
-    let mut millis = seconds.max(0) as u64 * 1_000;
-    if bytes.get(19) == Some(&b'.') {
-        let digits = bytes[20..]
+    let mut index = 19;
+    let mut frac_ms = 0_i64;
+    if bytes.get(index) == Some(&b'.') {
+        index += 1;
+        let digits = bytes[index..]
             .iter()
             .take_while(|b| b.is_ascii_digit())
             .count();
-        let fraction: String = String::from_utf8_lossy(&bytes[20..20 + digits]).into_owned();
-        let fraction = format!("{:0<3}", &fraction[..fraction.len().min(3)]);
-        millis += fraction.parse::<u64>().unwrap_or(0);
+        if digits > 0 {
+            let fraction: String =
+                String::from_utf8_lossy(&bytes[index..index + digits]).into_owned();
+            let fraction = format!("{:0<3}", &fraction[..fraction.len().min(3)]);
+            frac_ms = fraction.parse::<i64>().unwrap_or(0);
+            index += digits;
+        }
     }
-    Some(millis)
+    let mut offset_seconds = 0_i64;
+    match bytes.get(index) {
+        None | Some(b'Z') | Some(b'z') => {}
+        Some(sign @ (b'+' | b'-')) => {
+            let tail = &bytes[index + 1..];
+            if tail.len() < 5 || tail[2] != b':' {
+                return None;
+            }
+            let tz_hour: i64 = std::str::from_utf8(&tail[0..2]).ok()?.parse().ok()?;
+            let tz_min: i64 = std::str::from_utf8(&tail[3..5]).ok()?.parse().ok()?;
+            if !(0..=23).contains(&tz_hour) || !(0..=59).contains(&tz_min) {
+                return None;
+            }
+            let total = tz_hour * 3_600 + tz_min * 60;
+            // RFC3339 偏移表示本地时间相对 UTC 的差值，换算 UTC 须减去偏移。
+            offset_seconds = if *sign == b'+' { total } else { -total };
+        }
+        Some(_) => return None,
+    }
+    let days = days_from_civil(year, month, day);
+    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_seconds;
+    let millis = seconds.checked_mul(1_000)?.checked_add(frac_ms)?;
+    Some(millis.max(0) as u64)
 }
 
 /// Howard Hinnant 的 civil_from_days 逆运算；返回 1970-01-01 起的天数。
@@ -798,8 +927,15 @@ fn parse_atom(body: &str, repository: &str) -> Option<Release> {
         })
         .and_then(|element| xml_attr(&element, "href"))
         .or_else(|| xml_attr(entry, "href"))?;
-    let release_url = parse_release_url(&link).ok()?;
-    if !format!("{}/{}", release_url.owner, release_url.repo).eq_ignore_ascii_case(repository) {
+    let (repo_name, release_tag) = match parse_resource(&link).ok()? {
+        Resource::Release(repo, tag) => (repo, tag),
+        Resource::Asset(url) => {
+            let parsed = parse_release_url(&url).ok()?;
+            (format!("{}/{}", parsed.owner, parsed.repo), parsed.tag)
+        }
+        Resource::Repository(_) | Resource::Latest(_, _) => return None,
+    };
+    if !repo_name.eq_ignore_ascii_case(repository) {
         return None;
     }
     let published_at = xml_text(entry, "updated")
@@ -817,7 +953,7 @@ fn parse_atom(body: &str, repository: &str) -> Option<Release> {
     }
     Some(Release {
         id: hash.max(1),
-        tag: release_url.tag,
+        tag: release_tag,
         name: tag,
         prerelease: false,
         url: link,
@@ -847,4 +983,190 @@ fn retry_delay_ms(value: &str) -> u64 {
                 .map(|v| v.as_millis() as u64)
                 .unwrap_or(60_000)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn token_changes_clear_cooldown_and_ignore_old_rate_limit_responses() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio::sync::oneshot;
+
+        async fn accept_request(listener: &TcpListener, authenticated: bool) -> TcpStream {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                request.push_str(&line);
+            }
+            assert_eq!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer test_token\r\n"),
+                authenticated
+            );
+            socket
+        }
+
+        const LIMITED: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        const OK: &[u8] =
+            b"HTTP/1.1 200 OK\r\nX-RateLimit-Remaining: 49\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shared = SharedNetwork::new(Network {
+            api_base: format!("http://{}", listener.local_addr().unwrap()),
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            ..Network::production().unwrap()
+        });
+        let catalog = Catalog::new_shared(shared.clone());
+        let (started, pending) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            accept_request(&listener, false)
+                .await
+                .write_all(LIMITED)
+                .await
+                .unwrap();
+            accept_request(&listener, true)
+                .await
+                .write_all(OK)
+                .await
+                .unwrap();
+            let mut old = accept_request(&listener, true).await;
+            started.send(()).unwrap();
+            accept_request(&listener, false)
+                .await
+                .write_all(OK)
+                .await
+                .unwrap();
+            released.await.unwrap();
+            old.write_all(LIMITED).await.unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            assert!(catalog.get(&["first"], &[]).await.is_err());
+            assert!(catalog.next_allowed().await > now_ms());
+            assert!(catalog.api_status().await.error.is_some());
+
+            shared.set_github_token(Some("test_token".into()));
+            assert_eq!(catalog.next_allowed().await, 0);
+            assert!(catalog.api_status().await.error.is_none());
+            assert!(catalog.get(&["first"], &[]).await.is_ok());
+
+            let old_catalog = catalog.clone();
+            let old_request = tokio::spawn(async move { old_catalog.get(&["second"], &[]).await });
+            pending.await.unwrap();
+            shared.set_github_token(None);
+            assert!(catalog.api_status().await.remaining.is_none());
+            assert!(catalog.get(&["second"], &[]).await.is_ok());
+            release.send(()).unwrap();
+            assert_eq!(
+                old_request.await.unwrap().unwrap_err().kind,
+                ErrorKind::Cancelled
+            );
+            assert_eq!(catalog.next_allowed().await, 0);
+            assert_eq!(catalog.api_status().await.remaining, Some(49));
+            assert!(catalog.api_status().await.error.is_none());
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn parse_atom_accepts_real_github_release_tag_links() {
+        let feed = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Release notes from githubsp</title>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v0.5.0</id>
+    <updated>2026-11-20T10:30:00+08:00</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/lkuliuying/githubsp/releases/tag/v0.5.0"/>
+    <title>GitHubSP v0.5.0</title>
+    <content type="html">&lt;p&gt;宽屏右侧栏更新&lt;/p&gt;</content>
+  </entry>
+</feed>"#;
+        let release = parse_atom(feed, "lkuliuying/githubsp").expect("应解析真实 GitHub Atom feed");
+        assert_eq!(release.tag, "v0.5.0");
+        assert_eq!(release.name, "GitHubSP v0.5.0");
+        assert!(release.atom);
+        assert_eq!(
+            release.url,
+            "https://github.com/lkuliuying/githubsp/releases/tag/v0.5.0"
+        );
+        assert_eq!(release.notes, "宽屏右侧栏更新");
+        assert_eq!(
+            release.published_at,
+            parse_timestamp("2026-11-20T02:30:00Z")
+        );
+        assert!(parse_atom(feed, "other/repo").is_none());
+    }
+
+    #[test]
+    fn parse_timestamp_handles_utc_and_timezone_offsets() {
+        let utc = parse_timestamp("2026-11-20T02:30:00Z").unwrap();
+        assert_eq!(parse_timestamp("2026-11-20T10:30:00+08:00"), Some(utc));
+        assert_eq!(parse_timestamp("2026-11-19T19:30:00-07:00"), Some(utc));
+        assert_eq!(parse_timestamp("2026-11-20T02:30:00.25Z"), Some(utc + 250));
+        assert_eq!(parse_timestamp("not-a-timestamp"), None);
+    }
+
+    #[tokio::test]
+    async fn catalog_get_allows_concurrent_requests_without_holding_cache_lock() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let server_barrier = barrier.clone();
+        let server = tokio::spawn(async move {
+            let mut tasks = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let b = server_barrier.clone();
+                tasks.push(tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = socket.read(&mut buf).await;
+                    // 若 Catalog::get 持锁串行请求，第二个请求永远到不了这里，会超时死锁。
+                    b.wait().await;
+                    let body = "[]";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }));
+            }
+            for task in tasks {
+                task.await.unwrap();
+            }
+        });
+        let network = Network {
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            routes: Vec::new(),
+            api_base: format!("http://{addr}"),
+            probe_timeout: Duration::from_secs(5),
+            idle_timeout: Duration::from_secs(5),
+            retry_delay: Duration::from_millis(10),
+            github_token: None,
+        };
+        let catalog = Catalog::new(network);
+        let (a, b) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                catalog.browse("https://github.com/test/repo-a", 1, false),
+                catalog.browse("https://github.com/test/repo-b", 1, false),
+            )
+        })
+        .await
+        .expect("并发请求不应被缓存锁串行阻塞");
+        assert!(a.is_ok());
+        assert!(b.is_ok());
+        server.await.unwrap();
+    }
 }

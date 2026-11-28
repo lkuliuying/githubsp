@@ -12,11 +12,5 @@ applyAppearance();
 if (!isNotice) applyZoom();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <ConfirmProvider>
-    {new URLSearchParams(location.search).has("notice") ? (
-      <NoticeApp />
-    ) : (
-      <App />
-    )}
-  </ConfirmProvider>,
+  <ConfirmProvider>{isNotice ? <NoticeApp /> : <App />}</ConfirmProvider>,
 );

@@ -22,25 +22,26 @@ import {
   FolderPlus,
   Globe,
   Info,
-  RotateCcw,
   Search,
   SlidersHorizontal,
   X,
   type LucideIcon,
 } from "lucide-react";
-import { notify, request, useWorkspace } from "@/lib/api";
+import { notify, request, useWorkspaceSelector } from "@/lib/api";
 import {
   limitMegabytes,
   parseLimit,
   settingsFingerprint,
   type Settings as SettingsModel,
+  type TokenStatus,
   type UpdateResult,
 } from "@/lib/model";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/dialog";
 import { useConfirm, useJob } from "@/components/common";
-import { Markdown, openRepository } from "./NewDownload";
+import { Markdown } from "@/components/Markdown";
+import { openRepository } from "@/lib/navigation";
 import { RouteCheck } from "./Routes";
 import { setZoom, useZoom, ZOOM_LEVELS } from "@/lib/zoom";
 import {
@@ -332,20 +333,30 @@ export function hasUnsavedSettings() {
 }
 export function Settings() {
   const visible = usePageActiveRef();
-  const { info, snapshot, connected } = useWorkspace();
-  const [draft, setDraft] = useState<SettingsModel | null>(
-    snapshot?.settings ?? null,
+  const { info, settingsSnapshot, connected } = useWorkspaceSelector(
+    (workspace) => ({
+      info: workspace.info,
+      connected: workspace.connected,
+      settingsSnapshot: workspace.snapshot?.settings ?? null,
+    }),
+    (prev, next) =>
+      prev.connected === next.connected &&
+      prev.info === next.info &&
+      settingsFingerprint(prev.settingsSnapshot) ===
+        settingsFingerprint(next.settingsSnapshot),
   );
+  const [draft, setDraft] = useState<SettingsModel | null>(settingsSnapshot);
   const [limit, setLimit] = useState(
-    showLimit(snapshot?.settings.limitKib ?? 0),
+    showLimit(settingsSnapshot?.limitKib ?? 0),
   );
-  const saved = useRef<SettingsModel | null>(snapshot?.settings ?? null);
+  const saved = useRef<SettingsModel | null>(settingsSnapshot);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const pending = useRef(0);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">(
     "idle",
   );
-  const [restartNeeded, setRestartNeeded] = useState(false);
+  const [tokenStatus, setTokenStatus] = useState<TokenStatus | null>(null);
+  const [tokenInput, setTokenInput] = useState("");
   const settingsEpoch = useRef(0);
   const [tab, setTab] = useState<SettingsTab>("general");
   const [query, setQuery] = useState("");
@@ -359,17 +370,17 @@ export function Settings() {
   const zoom = useZoom();
   const appearance = useAppearance();
   // 推送来的设置（例如另一处修改）同步到界面；没保存的网络改动保留。
-  const pushed = settingsFingerprint(snapshot?.settings);
+  const pushed = settingsFingerprint(settingsSnapshot);
   useEffect(() => {
-    if (!snapshot || pending.current) return;
-    saved.current = snapshot.settings;
+    if (!settingsSnapshot || pending.current) return;
+    saved.current = settingsSnapshot;
     setDraft((old) =>
       old && networkDirtyFlag
-        ? { ...snapshot.settings, network: old.network }
-        : snapshot.settings,
+        ? { ...settingsSnapshot, network: old.network }
+        : settingsSnapshot,
     );
     if (document.activeElement?.id !== "speed-limit")
-      setLimit(showLimit(snapshot.settings.limitKib));
+      setLimit(showLimit(settingsSnapshot.limitKib));
   }, [pushed]);
   const networkDirty =
     !!draft &&
@@ -384,7 +395,7 @@ export function Settings() {
     pending.current++;
     setSaveState("saving");
     const work = queue.current.then(async () => {
-      const base = saved.current ?? snapshot!.settings;
+      const base = saved.current ?? settingsSnapshot!;
       const next = { ...base, ...patch };
       try {
         await request("saveSettings", { settings: next });
@@ -437,14 +448,47 @@ export function Settings() {
     if (draft && draft.watchAssetPattern !== saved.current?.watchAssetPattern)
       void persist({ watchAssetPattern: draft.watchAssetPattern });
   }
+  useEffect(() => {
+    if (!connected) return;
+    let cancelled = false;
+    request<TokenStatus>("githubTokenStatus")
+      .then((value) => {
+        if (!cancelled) setTokenStatus(value);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [connected]);
   const saveNetwork = () =>
     run(async () => {
-      if (
-        draft &&
-        (await persist({ network: draft.network })) &&
-        active.current
-      )
-        setRestartNeeded(true);
+      if (draft && (await persist({ network: draft.network })) && active.current)
+        notify("网络设置已保存并立即生效", "success");
+    });
+  const saveGithubToken = () =>
+    run(async () => {
+      const value = tokenInput.trim();
+      if (!value) {
+        notify("请先粘贴 GitHub Personal Access Token", "error");
+        return;
+      }
+      const res = await request<{ status: TokenStatus }>("setGithubToken", {
+        token: value,
+      });
+      if (!active.current) return;
+      setTokenStatus(res.status);
+      setTokenInput("");
+      notify("GitHub Token 已安全保存到系统凭据库并立即生效", "success");
+    });
+  const clearGithubToken = () =>
+    run(async () => {
+      const res = await request<{ status: TokenStatus }>("setGithubToken", {
+        token: null,
+      });
+      if (!active.current) return;
+      setTokenStatus(res.status);
+      setTokenInput("");
+      notify("已清除 GitHub Token", "info");
     });
   function selectTab(next: SettingsTab) {
     if (tab !== next || query) settingsEpoch.current++;
@@ -552,45 +596,6 @@ export function Settings() {
           </aside>
           <SettingsQuery.Provider value={query}>
             <div className="settings-panels">
-              <SettingsPanel
-                id="agent"
-                title="Agent 接入"
-                hidden={!searching && tab !== "agent"}
-              >
-                <SettingsGroup title="权限">
-                  <SettingToggle
-                    title="允许本机 Agent 使用 GitHubSP"
-                    description="让本机的 AI 助手通过插件查询版本、添加下载。开启后需重启应用，关闭立即生效。"
-                    checked={draft.agent?.enabled ?? false}
-                    onChange={(enabled) =>
-                      field("agent", {
-                        enabled,
-                        allowedDirectories:
-                          draft.agent?.allowedDirectories ?? [],
-                      })
-                    }
-                  />
-                  <Preference
-                    title="允许的下载目录"
-                    description="AI 助手只能把文件下载到这些文件夹及其子文件夹，它不能运行下载的文件。"
-                    keywords="目录 文件夹 Agent"
-                    wide
-                  >
-                    <DirectoryList
-                      value={(draft.agent?.allowedDirectories ?? []).filter(
-                        (value) => value.trim(),
-                      )}
-                      disabled={busy}
-                      onChange={(allowedDirectories) =>
-                        field("agent", {
-                          enabled: draft.agent?.enabled ?? false,
-                          allowedDirectories,
-                        })
-                      }
-                    />
-                  </Preference>
-                </SettingsGroup>
-              </SettingsPanel>
               <SettingsPanel
                 id="general"
                 title="通用"
@@ -733,6 +738,27 @@ export function Settings() {
                       ))}
                     </select>
                   </Preference>
+                  <Preference
+                    title="同时下载任务数"
+                    description="同时进行的下载任务上限（1–3），共享全局限速。"
+                    htmlFor="max-concurrent-downloads"
+                    keywords="并发 同时下载 队列 任务数"
+                  >
+                    <select
+                      id="max-concurrent-downloads"
+                      value={draft.maxConcurrentDownloads ?? 1}
+                      disabled={busy}
+                      onChange={(e) =>
+                        field("maxConcurrentDownloads", Number(e.target.value))
+                      }
+                    >
+                      {[1, 2, 3].map((count) => (
+                        <option key={count} value={count}>
+                          {count === 1 ? "1（串行，默认）" : `${count} 个任务`}
+                        </option>
+                      ))}
+                    </select>
+                  </Preference>
                 </SettingsGroup>
                 <SettingsGroup title="附件选择">
                   <SettingToggle
@@ -751,9 +777,9 @@ export function Settings() {
                 <SettingsGroup title="代理与镜像">
                   <Preference
                     title="网络代理"
-                    description="读取版本和下载附件都会使用。改完点下方「保存」，重启应用后生效。"
+                    description="读取版本和下载附件都会使用。支持 HTTP / HTTPS / SOCKS5，保存后立即生效，无需重启。"
                     htmlFor="proxy-mode"
-                    keywords="网络 代理 直连 系统 HTTP HTTPS"
+                    keywords="网络 代理 直连 系统 HTTP HTTPS SOCKS5"
                   >
                     <select
                       id="proxy-mode"
@@ -771,15 +797,15 @@ export function Settings() {
                     >
                       <option value="direct">不使用代理</option>
                       <option value="system">跟随系统代理</option>
-                      <option value="custom">自定义 HTTP / HTTPS 代理</option>
+                      <option value="custom">自定义 HTTP / HTTPS / SOCKS5 代理</option>
                     </select>
                   </Preference>
                   {draft.network?.proxyMode === "custom" && (
                     <Preference
                       title="代理地址"
-                      description="例如 http://127.0.0.1:7890，不支持带账号密码的代理。"
+                      description="例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080，不支持带账号密码的代理。"
                       htmlFor="proxy-url"
-                      keywords="HTTP HTTPS 网络"
+                      keywords="HTTP HTTPS SOCKS5 网络"
                     >
                       <Input
                         id="proxy-url"
@@ -798,7 +824,7 @@ export function Settings() {
                   )}
                   <Preference
                     title="自定义镜像"
-                    description="添加你常用的 GitHub 加速地址，下载时会和内置线路一起测速、自动选最快的。镜像服务能看到你下载的附件地址。改完点下方「保存」，重启应用后生效。"
+                    description="添加你常用的 GitHub 加速地址，下载时会和内置线路一起测速、自动选最快的。镜像服务能看到你下载的附件地址。保存后立即生效。"
                     keywords="镜像 加速 线路 mirror 代理"
                     wide
                   >
@@ -815,43 +841,74 @@ export function Settings() {
                       }
                     />
                   </Preference>
-                  {(networkDirty || restartNeeded) && (
+                  {networkDirty && (
                     <div className="settings-row settings-apply" role="status">
-                      {networkDirty ? (
-                        <>
-                          <span>网络设置有改动，保存后需重启应用生效。</span>
-                          <Button
-                            variant="ghost"
-                            disabled={busy}
-                            onClick={() =>
-                              edit("network", saved.current?.network)
-                            }
-                          >
-                            放弃
-                          </Button>
-                          <Button
-                            variant="default"
-                            disabled={busy || !connected}
-                            onClick={saveNetwork}
-                          >
-                            保存
-                          </Button>
-                        </>
-                      ) : (
-                        <>
-                          <span>网络设置已保存，重启应用后生效。</span>
-                          <Button
-                            variant="default"
-                            disabled={busy}
-                            onClick={() => run(() => request("restart"))}
-                          >
-                            <RotateCcw size={14} />
-                            立即重启
-                          </Button>
-                        </>
-                      )}
+                      <span>网络设置有改动，点击保存立即生效。</span>
+                      <Button
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() =>
+                          edit("network", saved.current?.network)
+                        }
+                      >
+                        放弃
+                      </Button>
+                      <Button
+                        variant="default"
+                        disabled={busy || !connected}
+                        onClick={saveNetwork}
+                      >
+                        保存
+                      </Button>
                     </div>
                   )}
+                </SettingsGroup>
+                <SettingsGroup title="GitHub API 认证">
+                  <Preference
+                    title="Personal Access Token（可选）"
+                    description={
+                      tokenStatus?.configured
+                        ? `已保存至 Windows 凭据管理器（${tokenStatus.hint ?? "已配置"}），API 限额提升至 5000 次/小时；Token 仅发送给 api.github.com，不会写入数据库、日志或镜像请求。`
+                        : "未认证的 GitHub API 限额为 60 次/小时。配置只读 PAT 可提升至 5000 次/小时，保存在 Windows 凭据管理器中，仅发往 api.github.com。"
+                    }
+                    htmlFor="github-pat-input"
+                    keywords="Token PAT GitHub API 限流 认证 凭据"
+                    wide
+                  >
+                    <div className="input-row">
+                      <Input
+                        id="github-pat-input"
+                        type="password"
+                        autoComplete="off"
+                        disabled={busy || !connected}
+                        placeholder={
+                          tokenStatus?.configured
+                            ? "输入新 Token 以替换当前凭据"
+                            : "粘贴 ghp_ 或 github_pat_ 开头的 Token"
+                        }
+                        value={tokenInput}
+                        onChange={(e) => setTokenInput(e.target.value)}
+                      />
+                      <Button
+                        size="sm"
+                        variant="default"
+                        disabled={busy || !connected || !tokenInput.trim()}
+                        onClick={saveGithubToken}
+                      >
+                        保存 Token
+                      </Button>
+                      {tokenStatus?.configured && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy || !connected}
+                          onClick={clearGithubToken}
+                        >
+                          清除
+                        </Button>
+                      )}
+                    </div>
+                  </Preference>
                 </SettingsGroup>
                 <SettingsGroup title="线路检测">
                   <Preference
@@ -943,6 +1000,45 @@ export function Settings() {
                       onKeyDown={(e) => {
                         if (e.key === "Enter") savePattern();
                       }}
+                    />
+                  </Preference>
+                </SettingsGroup>
+              </SettingsPanel>
+              <SettingsPanel
+                id="agent"
+                title="Agent 接入"
+                hidden={!searching && tab !== "agent"}
+              >
+                <SettingsGroup title="权限">
+                  <SettingToggle
+                    title="允许本机 Agent 使用 GitHubSP"
+                    description="让本机的 AI 助手通过插件查询版本、添加下载。开启后需重启应用，关闭立即生效。"
+                    checked={draft.agent?.enabled ?? false}
+                    onChange={(enabled) =>
+                      field("agent", {
+                        enabled,
+                        allowedDirectories:
+                          draft.agent?.allowedDirectories ?? [],
+                      })
+                    }
+                  />
+                  <Preference
+                    title="允许的下载目录"
+                    description="AI 助手只能把文件下载到这些文件夹及其子文件夹，它不能运行下载的文件。"
+                    keywords="目录 文件夹 Agent"
+                    wide
+                  >
+                    <DirectoryList
+                      value={(draft.agent?.allowedDirectories ?? []).filter(
+                        (value) => value.trim(),
+                      )}
+                      disabled={busy}
+                      onChange={(allowedDirectories) =>
+                        field("agent", {
+                          enabled: draft.agent?.enabled ?? false,
+                          allowedDirectories,
+                        })
+                      }
                     />
                   </Preference>
                 </SettingsGroup>

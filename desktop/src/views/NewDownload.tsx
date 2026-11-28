@@ -1,8 +1,8 @@
 import { PageHeader, usePageActive, usePageActiveRef } from "@/components/PageActivity";
 import { AssetPreferenceFields } from "@/components/AssetPreferenceFields";
+import { Markdown } from "@/components/Markdown";
+import { downloadDraft, openRepository } from "@/lib/navigation";
 import { useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import {
   ArrowLeft,
   ArrowRight,
@@ -38,25 +38,8 @@ import { Empty, useConfirm, useJob } from "@/components/common";
 import { useWideLayout } from "@/components/PageRail";
 import { NewDownloadRail } from "./RailPanels";
 
-const draft = {
-  source: "",
-  directory: "",
-  route: "",
-  autoload: false,
-};
-/** 新建下载输入框里当前的内容，剪贴板提示据此跳过已经填过的链接。 */
-export const draftSource = () => draft.source.trim();
-/** 打开新建下载并填入地址；仓库地址默认直接读取版本。 */
-export function openRepository(repository: string, autoload = true) {
-  draft.source = repository.startsWith("https://")
-    ? repository
-    : `https://github.com/${repository}`;
-  draft.autoload = autoload;
-  window.dispatchEvent(
-    new CustomEvent("githubsp:repository", { detail: draft.source }),
-  );
-  navigate("new");
-}
+const draft = downloadDraft;
+export { openRepository };
 /** 没有安装包、只有源代码时的说明与入口；源码包交给浏览器下载。 */
 function SourceOnly({
   repository,
@@ -93,32 +76,6 @@ function SourceOnly({
   );
 }
 
-export function Markdown({ children }: { children: string }) {
-  const { run } = useJob();
-  return (
-    <div className="markdown">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          a: ({ href, children }) => (
-            <button
-              className="text-link"
-              onClick={() => run(() => request("openLink", { url: href }))}
-            >
-              {children}
-              <ExternalLink size={11} />
-            </button>
-          ),
-          img: ({ alt }) => (
-            <span className="muted">[图片：{alt || "未加载"}]</span>
-          ),
-        }}
-      >
-        {children}
-      </ReactMarkdown>
-    </div>
-  );
-}
 function platform(name: string) {
   const n = name.toLowerCase();
   return /windows|win32|win64|\.exe$|\.msi$/.test(n)
@@ -536,7 +493,9 @@ export function NewDownload() {
                             await request("watchRule", { repository, rule: {
                               includePrerelease: projectRule?.includePrerelease ?? false,
                               autoDownload: projectRule?.autoDownload ?? false,
+                              autoDownloadOverride: projectRule?.autoDownloadOverride ?? false,
                               assetPattern: projectRule?.assetPattern ?? null,
+                              downloadDirectory: projectRule?.downloadDirectory ?? null,
                               preference,
                             } });
                             notify("项目下载偏好已保存", "success");
@@ -775,8 +734,25 @@ export function NewDownload() {
                   ? " · 大小在下载时确定"
                   : ` · 另有 ${preview.unknownCount} 个大小待定`)}
             </span>
-            <Button disabled={busy} onClick={() => setPreview(null)}>
-              返回修改
+            <Button
+              disabled={busy}
+              onClick={() => {
+                if (results) {
+                  const failed = results.filter(
+                    (item) => item.status !== "created",
+                  );
+                  setResults(null);
+                  if (failed.length) {
+                    const failedInputs = failed.map((item) => item.input);
+                    changeSource(failedInputs.join("\n"));
+                    setSelected(failedInputs);
+                    return;
+                  }
+                }
+                setPreview(null);
+              }}
+            >
+              {results ? "返回修改失败项" : "返回修改"}
             </Button>
             <Button
               variant="default"
@@ -800,13 +776,8 @@ export function NewDownload() {
                     );
                     if (visible.current) navigate("queue");
                   } else {
-                    const failed = result.items.filter(
-                      (item) => item.status !== "created",
-                    );
                     setResults(result.items);
-                    setSelected(failed.map((item) => item.input));
-                    changeSource(failed.map((item) => item.input).join("\n"));
-                    notify("部分任务未创建，请返回修改后重试。", "error");
+                    notify("部分任务未创建，请查看明细后返回修改重试。", "error");
                   }
                 })
               }

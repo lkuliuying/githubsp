@@ -251,6 +251,7 @@ fn stream_state(app: tauri::AppHandle, service: Arc<Service>) {
     tauri::async_runtime::spawn(async move {
         let mut receiver = service.state.clone();
         let mut previous: Option<Arc<githubsp_lib::model::Snapshot>> = None;
+        let mut last_tray: Option<(usize, usize)> = None;
         let mut timer = tokio::time::interval(std::time::Duration::from_millis(250));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         while !service.closing.load(Ordering::Acquire) {
@@ -288,11 +289,15 @@ fn stream_state(app: tauri::AppHandle, service: Arc<Service>) {
                 .iter()
                 .filter(|f| snapshot.watch_state.is_unread(f))
                 .count();
-            if let Some(tray) = app.tray_by_id("main") {
-                let _ = tray.set_tooltip(Some(format!(
-                    "GitHubSP · {} 个任务 · {unread} 项更新",
-                    snapshot.total_tasks
-                )));
+            let tray_state = (snapshot.total_tasks, unread);
+            if last_tray != Some(tray_state) {
+                last_tray = Some(tray_state);
+                if let Some(tray) = app.tray_by_id("main") {
+                    let _ = tray.set_tooltip(Some(format!(
+                        "GitHubSP · {} 个任务 · {unread} 项更新",
+                        snapshot.total_tasks
+                    )));
+                }
             }
             if let Err(error) = app.emit("workspace-state", snapshot.as_ref()) {
                 log::write("error", &format!("界面状态发送失败：{error}"));

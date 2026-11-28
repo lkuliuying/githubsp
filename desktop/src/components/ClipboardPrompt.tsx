@@ -9,7 +9,7 @@ import {
   type ClipboardResult,
   type LinkSuggestion,
 } from "@/lib/clipboard";
-import { draftSource, openRepository } from "@/views/NewDownload";
+import { draftSource, openRepository } from "@/lib/navigation";
 import { Button } from "@/components/ui/button";
 
 /** 已经检查过的剪贴板序号；同一份内容只提示一次（跨页面切换保留）。 */

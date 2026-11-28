@@ -557,3 +557,34 @@ fn progress_does_not_invalidate_history_but_status_and_file_changes_do() {
     next.task.final_path = Some(root.path().join("renamed.zip"));
     assert!(history::changed(&old.task, &next.task));
 }
+
+#[test]
+fn today_stats_aggregates_completed_tasks_by_completed_at_without_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&root.path().join("tasks.sqlite3")).unwrap();
+    let mut old_completed = record(root.path(), 1, TaskStatus::Completed);
+    old_completed.task.created_at = 50;
+    old_completed.task.total = Some(1000);
+    old_completed.task.downloaded = 1000;
+    old_completed.task.details.completed_at = Some(900);
+    store.insert(&old_completed).unwrap();
+
+    // 早期创建但在今天完成的任务也应被计入。
+    let mut resumed_today = record(root.path(), 2, TaskStatus::Completed);
+    resumed_today.task.created_at = 50;
+    resumed_today.task.total = Some(2048);
+    resumed_today.task.downloaded = 2048;
+    resumed_today.task.details.completed_at = Some(1_500);
+    store.insert(&resumed_today).unwrap();
+
+    let mut paused = record(root.path(), 3, TaskStatus::Paused);
+    paused.task.total = Some(9999);
+    paused.task.downloaded = 500;
+    paused.task.details.completed_at = Some(2_000);
+    store.insert(&paused).unwrap();
+
+    let stats = store.today_stats(1_000).unwrap();
+    assert_eq!(stats.completed_count, 1);
+    assert_eq!(stats.downloaded_bytes, 2048);
+    store.close().unwrap();
+}

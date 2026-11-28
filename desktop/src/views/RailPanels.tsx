@@ -18,6 +18,7 @@ import {
   type HistoryPage,
   type LocalSoftware,
   type Task,
+  type TodayStats,
   type UpdatePage,
   type UpdateEvent,
 } from "@/lib/model";
@@ -25,27 +26,8 @@ import { buildProjects, type SoftwareProject } from "@/lib/software";
 import { RailCard, Sparkline, useSpeedSamples } from "@/components/PageRail";
 import { Button } from "@/components/ui/button";
 import { useConfirm, useJob } from "@/components/common";
-import { openRepository } from "./NewDownload";
-
-type Confirm = ReturnType<typeof useConfirm>;
-
-/** 按关注规则自动选附件加入队列；选不出来时询问是否打开版本列表手动选。 */
-export async function downloadFavorite(repository: string, confirm: Confirm) {
-  try {
-    await request("favoriteDownload", { repository });
-    notify(`${repository} 已加入下载队列`, "success");
-  } catch (reason) {
-    const message = reason instanceof Error ? reason.message : String(reason);
-    if (
-      await confirm(
-        "没能自动选出附件",
-        `${message}\n\n可以打开版本列表手动选择要下载的附件。`,
-        "手动选择",
-      )
-    )
-      openRepository(repository);
-  }
-}
+import { downloadFavorite } from "@/lib/actions";
+import { openRepository } from "@/lib/navigation";
 
 /** 最近下载完成的记录（按添加时间从新到旧的第一页）。 */
 function useCompletedHistory(visible: boolean, pageSize: number) {
@@ -245,49 +227,51 @@ export function QueueOverview({
   tasks: Task[];
   onShowDone(): void;
 }) {
-  const { snapshot } = useWorkspace();
+  const { snapshot, connected } = useWorkspace();
   const { busy, run } = useJob();
   const confirm = useConfirm();
   const speed = tasks.reduce((sum, task) => sum + task.speed, 0);
   const samples = useSpeedSamples(speed, visible);
+  const [todayStats, setTodayStats] = useState<TodayStats | null>(null);
+  useEffect(() => {
+    if (!visible || !connected) return;
+    let cancelled = false;
+    request<TodayStats>("todayStats", { sinceMs: startOfToday() })
+      .then((value) => {
+        if (!cancelled) setTodayStats(value);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, connected, snapshot?.historyRevision]);
+  // 历史按添加时间排序；取第一页再按完成时间挑最近 4 条，先加入、后完成的任务也能出现。
   const history = useCompletedHistory(visible, 100);
   const locals = useLocalSoftware(visible);
   const projects = useMemo(
     () => (snapshot && locals ? buildProjects(snapshot, locals) : []),
     [snapshot, locals],
   );
-  const items = history?.items ?? [];
-  const today = startOfToday();
-  const finishedToday = items.filter(
-    ({ task }) => (task.completedAt ?? 0) >= today,
+  const recent = useMemo(
+    () =>
+      [...(history?.items ?? [])]
+        .sort((a, b) => (b.task.completedAt ?? 0) - (a.task.completedAt ?? 0))
+        .slice(0, 4),
+    [history],
   );
-  // 第一页全是今天完成的，说明今天可能还有更多，数字后面加「+」。
-  const more =
-    !!history && finishedToday.length === items.length && history.total > items.length;
-  const todayBytes = finishedToday.reduce(
-    (sum, { task }) => sum + (task.total ?? task.downloaded),
-    0,
-  );
-  const recent = [...items]
-    .sort((a, b) => (b.task.completedAt ?? 0) - (a.task.completedAt ?? 0))
-    .slice(0, 4);
+  const todayBytes = todayStats?.downloadedBytes ?? 0;
+  const todayCount = todayStats?.completedCount ?? 0;
   return (
     <>
       <RailCard title="今日概览">
         <div className="rail-stats">
           <div>
             <small>今日已下载</small>
-            <strong>
-              {bytes(todayBytes)}
-              {more && "+"}
-            </strong>
+            <strong>{bytes(todayBytes)}</strong>
           </div>
           <div>
             <small>完成</small>
-            <strong>
-              {finishedToday.length}
-              {more && "+"} 个
-            </strong>
+            <strong>{todayCount} 个</strong>
           </div>
         </div>
         <div className="rail-speed">

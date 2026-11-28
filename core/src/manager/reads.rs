@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
 };
 use tokio::sync::Semaphore;
@@ -14,6 +14,7 @@ use tokio::sync::Semaphore;
 pub(super) struct Readers {
     path: PathBuf,
     gate: Arc<Semaphore>,
+    connection: Arc<Mutex<Option<Store>>>,
     closing: AtomicBool,
 }
 
@@ -22,6 +23,7 @@ impl Readers {
         Arc::new(Self {
             path: path.to_owned(),
             gate: Arc::new(Semaphore::new(1)),
+            connection: Arc::new(Mutex::new(None)),
             closing: AtomicBool::new(false),
         })
     }
@@ -44,13 +46,29 @@ impl Readers {
         }
         let readers = self.clone();
         tokio::task::spawn_blocking(move || {
-            // 许可随阻塞任务持有；调用方取消不能提前释放仍在使用的数据库连接。
+            // 许可随阻塞任务持有；复用单条常驻只读连接避免每次重开与 15+ 条 schema 校验。
             let _permit = permit;
-            let mut store = Store::open_readonly(&readers.path)?;
+            let cached = readers
+                .connection
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take());
+            let mut store = match cached {
+                Some(store) => store,
+                None => Store::open_readonly(&readers.path)?,
+            };
             let result = read(&mut store, &readers.closing);
-            let closed = store.close();
+            let keep = result.is_ok() && !readers.closing.load(Ordering::Acquire);
+            if keep {
+                if let Ok(mut slot) = readers.connection.lock() {
+                    *slot = Some(store);
+                } else {
+                    let _ = store.close();
+                }
+            } else {
+                let _ = store.close();
+            }
             let result = result?;
-            closed?;
             if readers.closing.load(Ordering::Acquire) {
                 return Err(DownloadError::cancelled());
             }
@@ -71,7 +89,18 @@ impl Readers {
             .acquire()
             .await
             .map_err(|_| DownloadError::cancelled())?;
-        Ok(())
+        let connection = self.connection.clone();
+        let closed = tokio::task::spawn_blocking(move || {
+            if let Some(store) = connection.lock().ok().and_then(|mut slot| slot.take()) {
+                store.close()?;
+            }
+            Ok::<_, DownloadError>(())
+        })
+        .await
+        .map_err(|error| {
+            DownloadError::new(ErrorKind::Storage, format!("关闭读取连接异常：{error}"))
+        })?;
+        closed
     }
 }
 

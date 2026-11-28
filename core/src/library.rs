@@ -155,7 +155,7 @@ impl Library {
                 }
                 if let Err(error) = library.run(Some(due), false).await {
                     if error.kind != ErrorKind::Cancelled {
-                        eprintln!("收藏检查未完成：{error}");
+                        crate::logging::warn(&format!("收藏检查未完成：{error}"));
                     }
                 }
             }
@@ -467,11 +467,9 @@ impl Library {
                 finished_at: Some(now_ms()),
             })
             .await?;
-        self.manager
-            .api_status(self.catalog.api_status().await)
-            .await?;
+        self.manager.refresh_api_status(&self.catalog).await?;
         if let Some(error) = first_error {
-            eprintln!("部分收藏检查失败：{error}");
+            crate::logging::warn(&format!("部分收藏检查失败：{error}"));
         }
         self.manager.snapshot().await
     }
@@ -503,6 +501,7 @@ impl Library {
             .and_then(|snapshot| snapshot.watch_state.entry(&favorite.repository).cloned())
             .unwrap_or_default();
         favorite.last_checked = Some(now_ms());
+        let mut request_failed = false;
         let release = match result {
             Ok(page) => page
                 .releases
@@ -515,6 +514,7 @@ impl Library {
                         Some(release)
                     }
                     Err(atom_error) => {
+                        request_failed = true;
                         entry.failures = entry.failures.saturating_add(1);
                         let backoff = RETRY_BASE_MS
                             .saturating_mul(1u64 << entry.failures.saturating_sub(1).min(6))
@@ -542,14 +542,13 @@ impl Library {
             }
         };
         let Some(release) = release else {
-            favorite
-                .error
-                .get_or_insert_with(|| "仓库暂无公开正式版".into());
-            entry.failures = entry.failures.saturating_add(1);
-            favorite.next_check = Some(now_ms().saturating_add(RETRY_BASE_MS.max(interval)));
-            self.manager
-                .api_status(self.catalog.api_status().await)
-                .await?;
+            if !request_failed {
+                favorite
+                    .error
+                    .get_or_insert_with(|| "仓库暂无公开正式版".into());
+                favorite.next_check = Some(now_ms().saturating_add(RETRY_BASE_MS.max(interval)));
+            }
+            self.manager.refresh_api_status(&self.catalog).await?;
             return Ok(Checked {
                 release: None,
                 favorite,
@@ -569,9 +568,7 @@ impl Library {
         };
         let full = release.clone();
         let notify = apply_watch_release(&mut favorite, &mut entry, release, interval);
-        self.manager
-            .api_status(self.catalog.api_status().await)
-            .await?;
+        self.manager.refresh_api_status(&self.catalog).await?;
         if !assets.is_empty() {
             let key = assets
                 .iter()

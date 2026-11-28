@@ -83,17 +83,17 @@ impl NetworkSettings {
     }
 
     fn validate_proxy(&self) -> Result<()> {
-        if self.proxy_mode != ProxyMode::Custom && self.proxy_url.is_empty() {
+        if self.proxy_mode != ProxyMode::Custom {
             return Ok(());
         }
         let invalid = || {
             DownloadError::new(
                 ErrorKind::InvalidInput,
-                "代理地址须为不含账号、密码、路径或查询参数的 HTTP/HTTPS 地址",
+                "代理地址须为不含账号、密码、路径或查询参数的 HTTP / HTTPS / SOCKS5 地址",
             )
         };
         let url = url::Url::parse(&self.proxy_url).map_err(|_| invalid())?;
-        if !matches!(url.scheme(), "http" | "https")
+        if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h")
             || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -120,7 +120,12 @@ mod tests {
         }
         .validate()
         .is_ok());
-        for url in ["http://127.0.0.1:7890", "https://[::1]:7890/"] {
+        for url in [
+            "http://127.0.0.1:7890",
+            "https://[::1]:7890/",
+            "socks5://127.0.0.1:1080",
+            "socks5h://127.0.0.1:1080",
+        ] {
             assert!(NetworkSettings {
                 proxy_mode: ProxyMode::Custom,
                 proxy_url: url.into(),
@@ -129,10 +134,19 @@ mod tests {
             .validate()
             .is_ok());
         }
+        // 非自定义模式下残留的历史 proxy_url 不应阻断保存。
+        assert!(NetworkSettings {
+            proxy_mode: ProxyMode::Direct,
+            proxy_url: "invalid-stale".into(),
+            ..Default::default()
+        }
+        .validate()
+        .is_ok());
         for url in [
             "",
-            "socks5://localhost:7890",
+            "ftp://localhost:7890",
             "http://user:password@localhost",
+            "socks5://user:password@localhost:1080",
             "http://localhost/path",
             "http://localhost/?token=x",
         ] {

@@ -1,0 +1,475 @@
+/* ===== 紧凑布局（2026-11-18 第三批）：去掉宽度上限，降低行高，合并工具栏 ===== */
+.page {
+  max-width: 1440px;
+  margin-inline: 0;
+  padding: 16px 24px;
+}
+.app-shell {
+  width: calc(100vw / var(--ui-zoom, 1));
+  height: calc(100vh / var(--ui-zoom, 1));
+}
+.queue-page h1,
+.new-page h1 {
+  font-size: 18px;
+}
+.empty {
+  min-height: 160px;
+}
+.header-stats {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-right: 6px;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.header-stats > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.header-stats strong {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.header-stats .is-accent strong {
+  color: var(--info);
+}
+.header-stats .is-warning,
+.header-stats .is-warning strong {
+  color: var(--warning);
+}
+.header-speed {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.queue-top {
+  margin-bottom: 10px;
+}
+.quick-download {
+  padding: 3px 3px 3px 10px;
+}
+
+/* 列表工具栏：筛选、批量操作、搜索合成一行 */
+.list-toolbar {
+  padding: 7px 12px;
+  gap: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.list-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.list-toolbar .search-box:not(.grow) {
+  max-width: 150px;
+}
+.tabs button,
+.queue-page .tabs button {
+  padding: 5px 9px;
+}
+
+/* 任务行：名称和来源一行，进度和大小一行 */
+.task-row {
+  min-height: 0;
+  padding: 8px 14px;
+  gap: 10px;
+}
+.task-row > .file-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+.task-row > .file-icon svg {
+  width: 15px;
+  height: 15px;
+}
+.task-row-heading {
+  gap: 8px;
+  margin-bottom: 4px;
+  min-width: 0;
+}
+.task-row-heading .task-name-button {
+  width: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.task-row-heading .task-origin {
+  flex: 0 10 auto;
+  min-width: 40px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-row .task-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.task-row .progress-track {
+  flex: 1;
+}
+.task-row .progress-caption {
+  margin-top: 0;
+  flex-shrink: 0;
+  min-width: 150px;
+  justify-content: flex-end;
+}
+.task-row-note {
+  margin-top: 2px;
+}
+.task-row.is-done {
+  min-height: 0;
+}
+.task-row-tail {
+  gap: 2px 10px;
+}
+
+/* 我的软件：表头 + 单行信息 */
+.sw-tabs-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.sw-tabs-row > .sw-tabs {
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+.sw-tabs-row > .sw-schedule {
+  margin: 0 0 8px;
+}
+.sw-row,
+.sw-head {
+  grid-template-columns: 30px minmax(160px, 1fr) minmax(240px, 1.1fr) 176px;
+  gap: 12px;
+  padding: 7px 12px 7px 14px;
+}
+.sw-head {
+  display: grid;
+  align-items: center;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--border);
+}
+.sw-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+.sw-icon svg {
+  width: 16px;
+  height: 16px;
+}
+.sw-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.sw-name {
+  flex: 0 0 auto;
+  max-width: 75%;
+}
+.sw-owner {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-top: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.sw-versions small {
+  display: none;
+}
+.sw-versions > div {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 6px;
+}
+.sw-file-issue,
+.sw-when {
+  white-space: nowrap;
+}
+
+/* 新建下载：底部操作栏紧跟内容，不再被推到窗口底部 */
+.new-content {
+  flex: 0 1 auto;
+  padding-bottom: 12px;
+}
+.new-footer {
+  padding-top: 12px;
+}
+.source-input {
+  margin-bottom: 12px;
+}
+.release-browser {
+  margin-top: 12px;
+}
+.asset-row {
+  padding: 9px 14px;
+}
+
+@media (max-width: 1120px) {
+  .sw-workbench.has-inspector .sw-row {
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+  }
+  .sw-workbench.has-inspector .sw-versions {
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+  .sw-workbench.has-inspector .sw-head {
+    display: none;
+  }
+}
+@media (max-width: 1040px) {
+  .header-stats {
+    display: none;
+  }
+}
+@media (max-width: 960px) {
+  .sw-row {
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+  }
+  .sw-versions {
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+  .sw-head {
+    display: none;
+  }
+  .list-toolbar {
+    flex-wrap: wrap;
+  }
+  .page-header .collapsible-label {
+    display: none;
+  }
+  .task-row-heading .task-origin {
+    display: none;
+  }
+}
+
+/* 分页栏 */
+.pager {
+  gap: 14px;
+}
+.pager-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.pager-size select {
+  height: 28px;
+  font-size: 13px;
+  padding: 0 6px;
+}
+.pager-spacer {
+  flex: 1;
+}
+.pager-link {
+  color: var(--link);
+}
+.list-pages .button-icon {
+  width: 28px;
+  min-height: 28px;
+}
+.task-origin time {
+  cursor: default;
+}
+
+/* ===== 设置页：左侧分类 + 更大的字号（新一轮第二批） ===== */
+.settings-page {
+  max-width: 1280px;
+}
+.settings-layout {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 32px;
+  align-items: start;
+}
+.settings-nav {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.settings-nav .settings-search {
+  flex: none;
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  margin: 0;
+  padding: 0 11px;
+  border-radius: 9px;
+}
+.settings-nav .settings-search input {
+  font-size: 14px;
+}
+.settings-nav .settings-tabs {
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+.settings-nav .settings-tabs > button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--sidebar-text);
+  text-align: left;
+}
+.settings-nav .settings-tabs > button > svg {
+  color: var(--muted);
+  flex: none;
+}
+.settings-nav .settings-tabs > button:hover {
+  color: var(--ink);
+  background: var(--surface-hover);
+}
+.settings-nav .settings-tabs > button[aria-selected="true"] {
+  color: var(--ink);
+  font-weight: 600;
+  background: var(--surface);
+  box-shadow: var(--nav-edge);
+}
+.settings-nav .settings-tabs > button[aria-selected="true"] > svg {
+  color: var(--ink);
+}
+.settings-nav .settings-tabs .unsaved-dot {
+  margin-left: auto;
+}
+.settings-panels {
+  min-width: 0;
+}
+.settings-section-title {
+  margin: 4px 0 18px;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: -0.2px;
+}
+.settings-group {
+  margin-bottom: 26px;
+}
+.settings-group:not(:has(.settings-row)) {
+  display: none;
+}
+.settings-group > h3 {
+  margin: 0 2px 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.settings-row {
+  gap: 24px;
+  min-height: 68px;
+  padding: 16px 22px;
+}
+.settings-row-copy > label,
+.settings-row-copy > strong {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.settings-row-copy > p {
+  margin-top: 5px;
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+.settings-row-control {
+  font-size: 14px;
+}
+.settings-row-control > .input,
+.settings-row-control > select,
+.settings-row-control > .button {
+  height: 38px;
+  font-size: 14px;
+}
+.settings-row-control > .input {
+  width: 240px;
+}
+.settings-row-control > select {
+  min-width: 200px;
+}
+.settings-row-control > #speed-limit {
+  width: 120px;
+}
+.settings-segment {
+  min-width: 92px;
+  border-radius: 9px;
+}
+.settings-segment > label,
+.settings-segment-thumb {
+  width: 44px;
+}
+.settings-segment > label {
+  height: 32px;
+  font-size: 14px;
+}
+.settings-segment-thumb {
+  border-radius: 7px;
+}
+.settings-segment[data-on="true"] .settings-segment-thumb {
+  transform: translateX(44px);
+}
+.settings-apply {
+  min-height: 0;
+  padding: 12px 22px;
+  background: var(--info-soft);
+  color: var(--info);
+  font-size: 14px;
+}
+.settings-apply > span {
+  flex: 1;
+}
+.autosave-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.autosave-status.is-saved {
+  color: var(--success);
+}
+@media (max-width: 960px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .settings-nav {
+    position: static;
+  }
+  .settings-nav .settings-tabs {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .settings-nav .settings-tabs > button {
+    flex: none;
+    height: 34px;
+    font-size: 14px;
+  }
+  .settings-row-control > select {
+    min-width: 150px;
+  }
+}
+

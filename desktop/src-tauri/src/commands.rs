@@ -112,6 +112,13 @@ pub enum Request {
         #[serde(default)]
         page_size: Option<u32>,
     },
+    TodayStats {
+        since_ms: u64,
+    },
+    GithubTokenStatus,
+    SetGithubToken {
+        token: Option<String>,
+    },
     FavoriteAdd {
         input: String,
     },
@@ -258,7 +265,8 @@ pub async fn quit(app: AppHandle, service: Arc<Service>) {
     if service.closing.swap(true, Ordering::AcqRel) {
         return;
     }
-    // 先取消目录查询与收藏请求，再等待命令排空，避免退出被网络读取阻塞。
+    // 先通知本机 Agent 停止并取消目录查询与收藏请求，再等待命令排空，避免退出被长轮询或网络阻塞。
+    service.agent_stop.send_replace(true);
     service.catalog.stop();
     service.library.stop();
     let _gate = service.gate.write().await;
@@ -341,6 +349,83 @@ pub async fn dispatch(
             directory,
             keep_backup,
         } => return migrate(app, service, directory, keep_backup).await,
+        // 文件选择弹窗会无限期等待用户交互，不能持有 service.gate 读锁，否则退出或迁移会被长期阻塞。
+        Request::ChooseDirectory { initial } => {
+            if service.closing.load(Ordering::Acquire) {
+                return Err("服务已停止，请重新启动 GitHubSP".into());
+            }
+            let mut dialog = rfd::AsyncFileDialog::new().set_title("选择文件夹");
+            if let Some(initial) = initial {
+                if initial.is_dir() {
+                    dialog = dialog.set_directory(initial);
+                }
+            }
+            return value(
+                dialog
+                    .pick_folder()
+                    .await
+                    .map(|file| file.path().to_owned()),
+            );
+        }
+        Request::WatchlistExportFile => {
+            if service.closing.load(Ordering::Acquire) {
+                return Err("服务已停止，请重新启动 GitHubSP".into());
+            }
+            let Some(file) = rfd::AsyncFileDialog::new()
+                .set_title("导出可迁移关注清单")
+                .set_file_name("GitHubSP-watchlist.json")
+                .add_filter("JSON", &["json"])
+                .save_file()
+                .await
+            else {
+                return Ok(Value::Null);
+            };
+            let _gate = service.gate.read().await;
+            if service.closing.load(Ordering::Acquire) {
+                return Err("服务已停止，请重新启动 GitHubSP".into());
+            }
+            let manifest = service
+                .manager
+                .watchlist_export()
+                .await
+                .map_err(|e| e.to_string())?;
+            let path = file.path().to_owned();
+            let target = path.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                githubsp_lib::watchlist::write_file(&manifest, &target)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            return value(path);
+        }
+        Request::ExportBackup => {
+            if service.closing.load(Ordering::Acquire) {
+                return Err("服务已停止，请重新启动 GitHubSP".into());
+            }
+            let file = rfd::AsyncFileDialog::new()
+                .set_title("导出数据备份")
+                .set_file_name(format!(
+                    "GitHubSP-{}.sqlite3",
+                    githubsp_lib::model::now_ms()
+                ))
+                .add_filter("SQLite", &["sqlite3"])
+                .save_file()
+                .await;
+            let Some(file) = file else {
+                return Ok(Value::Null);
+            };
+            let _gate = service.gate.read().await;
+            if service.closing.load(Ordering::Acquire) {
+                return Err("服务已停止，请重新启动 GitHubSP".into());
+            }
+            service
+                .manager
+                .export_backup(file.path().to_owned())
+                .await
+                .map_err(|e| e.to_string())?;
+            return value(file.path());
+        }
         _ => (),
     }
     let _gate = service.gate.read().await;
@@ -384,7 +469,7 @@ pub async fn dispatch(
             include_prerelease,
         } => {
             let result = catalog.browse(&input, page, include_prerelease).await;
-            let _ = manager.api_status(catalog.api_status().await).await;
+            let _ = manager.refresh_api_status(catalog).await;
             return value(result.map_err(|e| e.to_string())?);
         }
         Request::Preview {
@@ -478,6 +563,42 @@ pub async fn dispatch(
                 .map_err(|e| e.to_string())?;
             return value(result);
         }
+        Request::TodayStats { since_ms } => {
+            let stats = manager
+                .today_stats(since_ms)
+                .await
+                .map_err(|e| e.to_string())?;
+            return value(stats);
+        }
+        Request::GithubTokenStatus => {
+            let dir = service.directory.clone();
+            let status = tauri::async_runtime::spawn_blocking(move || {
+                githubsp_lib::credentials::token_status(&dir)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            return value(status);
+        }
+        Request::SetGithubToken { token } => {
+            let cleaned = match token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => Some(
+                    githubsp_lib::credentials::validate_token(raw).map_err(|e| e.to_string())?,
+                ),
+                None => None,
+            };
+            let status = githubsp_lib::credentials::TokenStatus {
+                configured: cleaned.is_some(),
+                hint: cleaned
+                    .as_deref()
+                    .map(githubsp_lib::credentials::mask_token),
+            };
+            let snapshot = manager
+                .set_github_token(service.directory.clone(), cleaned)
+                .await
+                .map_err(|e| e.to_string())?;
+            return value(json!({ "status": status, "snapshot": snapshot }));
+        }
         Request::FavoriteAdd { input } => service.library.add(input).await,
         Request::FavoriteRemove { repository } => manager.remove_favorite(repository).await,
         Request::FavoriteCheck { repository } => service.library.check(repository).await,
@@ -549,30 +670,6 @@ pub async fn dispatch(
                 .import_watchlist(manifest, directory, policy, fingerprint)
                 .await
         }
-        Request::WatchlistExportFile => {
-            let Some(file) = rfd::AsyncFileDialog::new()
-                .set_title("导出可迁移关注清单")
-                .set_file_name("GitHubSP-watchlist.json")
-                .add_filter("JSON", &["json"])
-                .save_file()
-                .await
-            else {
-                return Ok(Value::Null);
-            };
-            let manifest = manager
-                .watchlist_export()
-                .await
-                .map_err(|e| e.to_string())?;
-            let path = file.path().to_owned();
-            let target = path.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                githubsp_lib::watchlist::write_file(&manifest, &target)
-            })
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-            return value(path);
-        }
         Request::UpdateAction { id, action } => manager.update_action(id, action).await,
         Request::ProjectLabels {
             repository,
@@ -604,20 +701,6 @@ pub async fn dispatch(
                 .map_err(|e| e.to_string())?,
             )
         }
-        Request::ChooseDirectory { initial } => {
-            let mut dialog = rfd::AsyncFileDialog::new().set_title("选择文件夹");
-            if let Some(initial) = initial {
-                if initial.is_dir() {
-                    dialog = dialog.set_directory(initial);
-                }
-            }
-            return value(
-                dialog
-                    .pick_folder()
-                    .await
-                    .map(|file| file.path().to_owned()),
-            );
-        }
         Request::InspectDirectory { directory } => {
             return value(
                 preflight::inspect_directory_async(directory)
@@ -646,13 +729,23 @@ pub async fn dispatch(
             .map(|_| Value::Null);
         }
         Request::OpenLink { url } => {
-            return system_actions::open_link(&url, false).map(|_| Value::Null)
+            return tauri::async_runtime::spawn_blocking(move || {
+                system_actions::open_link(&url, false)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map(|_| Value::Null);
         }
         Request::Copy { text } => {
             if text.len() > 1_048_576 {
                 return Err("复制内容过长".into());
             }
-            return system_actions::copy(&text, std::ptr::null_mut()).map(|_| Value::Null);
+            return tauri::async_runtime::spawn_blocking(move || {
+                system_actions::copy(&text, std::ptr::null_mut())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map(|_| Value::Null);
         }
         Request::Clipboard { known, manual } => {
             let sequence = system_actions::clipboard_sequence();
@@ -685,25 +778,6 @@ pub async fn dispatch(
         Request::Diagnostics => {
             let snapshot = manager.snapshot().await.map_err(|e| e.to_string())?;
             return value(log::diagnostics(&snapshot, &service.directory));
-        }
-        Request::ExportBackup => {
-            let file = rfd::AsyncFileDialog::new()
-                .set_title("导出数据备份")
-                .set_file_name(format!(
-                    "GitHubSP-{}.sqlite3",
-                    githubsp_lib::model::now_ms()
-                ))
-                .add_filter("SQLite", &["sqlite3"])
-                .save_file()
-                .await;
-            let Some(file) = file else {
-                return Ok(Value::Null);
-            };
-            manager
-                .export_backup(file.path().to_owned())
-                .await
-                .map_err(|e| e.to_string())?;
-            return value(file.path());
         }
         Request::InspectMigration { directory } => {
             return value(
@@ -739,7 +813,12 @@ pub async fn dispatch(
             }
             return Ok(Value::Null);
         }
-        Request::Exit | Request::Restart | Request::Migrate { .. } => unreachable!(),
+        Request::Exit
+        | Request::Restart
+        | Request::Migrate { .. }
+        | Request::ChooseDirectory { .. }
+        | Request::WatchlistExportFile
+        | Request::ExportBackup => unreachable!(),
     };
     value(result.map_err(|e| e.to_string())?)
 }

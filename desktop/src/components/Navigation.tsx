@@ -5,7 +5,7 @@ import {
   LayoutGrid,
   Settings,
 } from "lucide-react";
-import { navigate, useWorkspace } from "@/lib/api";
+import { navigate, useWorkspaceSelector } from "@/lib/api";
 import { useSpringThumb } from "@/lib/useSpringThumb";
 import { RollingNumber } from "@/components/RollingNumber";
 import { unread } from "@/lib/model";
@@ -18,15 +18,25 @@ const items = [
 ] as const;
 
 export function Navigation({ reduced }: { reduced: boolean }) {
-  const { view, snapshot } = useWorkspace();
+  const { view, unfinished, updates } = useWorkspaceSelector((workspace) => {
+    const snap = workspace.snapshot;
+    return {
+      view: workspace.view,
+      unfinished: snap
+        ? snap.tasks.filter(
+            (task) => !["completed", "cancelled"].includes(task.status),
+          ).length
+        : 0,
+      updates: snap
+        ? snap.favorites.filter((favorite) => unread(snap, favorite)).length
+        : 0,
+    };
+  });
   const { root, thumb } = useSpringThumb<HTMLElement>(view, {
     axis: "y",
     selector: ":scope > .active",
     reduced,
   });
-  const updates =
-    snapshot?.favorites.filter((favorite) => unread(snapshot, favorite))
-      .length ?? 0;
   return (
     <aside className="sidebar">
       <nav aria-label="主导航" ref={root}>
@@ -41,21 +51,11 @@ export function Navigation({ reduced }: { reduced: boolean }) {
           >
             <Icon size={16} strokeWidth={1.6} />
             <span>{label}</span>
-            {key === "queue" &&
-              !!snapshot?.tasks.filter(
-                (task) => !["completed", "cancelled"].includes(task.status),
-              ).length && (
-                <small>
-                  <RollingNumber
-                    value={
-                      snapshot.tasks.filter(
-                        (task) =>
-                          !["completed", "cancelled"].includes(task.status),
-                      ).length
-                    }
-                  />
-                </small>
-              )}
+            {key === "queue" && unfinished > 0 && (
+              <small>
+                <RollingNumber value={unfinished} />
+              </small>
+            )}
             {key === "software" && updates > 0 && (
               <small>
                 <RollingNumber value={updates} />

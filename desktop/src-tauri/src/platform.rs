@@ -187,6 +187,11 @@ fn data_directory_default() -> Result<PathBuf, String> {
     let result =
         unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, null_mut(), &mut buffer) };
     if result < 0 || buffer.is_null() {
+        if !buffer.is_null() {
+            unsafe {
+                CoTaskMemFree(buffer.cast());
+            }
+        }
         return Err("无法读取应用目录".into());
     }
     let path = unsafe {
@@ -207,6 +212,7 @@ pub struct Instance {
     mutex: HANDLE,
     window: HWND,
     class: Vec<u16>,
+    registered: bool,
 }
 
 impl Instance {
@@ -264,6 +270,7 @@ impl Instance {
             mutex,
             window: null_mut(),
             class,
+            registered: false,
         };
         ACTIVATE
             .set(Box::new(activate))
@@ -278,6 +285,7 @@ impl Instance {
         if unsafe { RegisterClassW(&definition) } == 0 {
             return Err(std::io::Error::last_os_error().to_string());
         }
+        guard.registered = true;
         guard.window = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -310,7 +318,7 @@ unsafe extern "system" fn instance_proc(
     if message == WM_COPYDATA {
         if lparam != 0 && unsafe { (*(lparam as *const COPYDATASTRUCT)).dwData } == 1542 {
             if let Some(activate) = ACTIVATE.get() {
-                activate();
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(activate));
             }
         }
         return 1;
@@ -324,7 +332,9 @@ impl Drop for Instance {
             if !self.window.is_null() {
                 DestroyWindow(self.window);
             }
-            UnregisterClassW(self.class.as_ptr(), GetModuleHandleW(std::ptr::null()));
+            if self.registered {
+                UnregisterClassW(self.class.as_ptr(), GetModuleHandleW(std::ptr::null()));
+            }
             ReleaseMutex(self.mutex);
             CloseHandle(self.mutex);
         }

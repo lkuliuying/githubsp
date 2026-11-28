@@ -141,7 +141,7 @@ async function screenshot(name, width, height, dark = false) {
     check('歧义时不自动选择', await evaluate('document.querySelectorAll(".asset-row input:checked").length===0'));
     await choose('.asset-preference-panel [aria-label="分发类型"]', 'portable');
     await until(() => evaluate('document.querySelector(".asset-row input:checked")?.parentElement.textContent.includes("Portable.zip")'));
-    await clickText('收藏并保存偏好');
+    await clickText('关注并保存偏好');
     await until(() => invoke({ type: 'snapshot' }), state => state.watchState.repositories['lkuliuying/githubsp']?.rule.preference?.package === 'portable');
     check('原生 IPC 保存项目便携版偏好', true);
     await screenshot('preferences-1280-light', 1280, 820);

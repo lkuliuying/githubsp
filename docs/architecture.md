@@ -1,6 +1,6 @@
 # 项目架构与开发历史
 
-本文按 2026-11-19 的 `main`（`6902bb0`，源码版本 v0.4.0）整理，覆盖仓库里纳入 Git 的全部文件（本文加入前共 166 个），以及从 2026-10-07 第一个提交到现在的 36 个提交、12 个版本标签。
+本文基于仓库现行主干（源码版本 v0.5.0）维护，覆盖 `core/`、`desktop/`、`integrations/`、`scripts/` 与 `docs/` 的整体分层、运行时结构与模块依赖。
 
 - [一、整体架构](#一整体架构)
 - [二、运行时分层](#二运行时分层)
@@ -16,7 +16,7 @@
 flowchart TB
     subgraph ROOT["githubsp/ 仓库根目录"]
         direction TB
-        WS["Cargo.toml<br/>workspace：core + desktop/src-tauri<br/>统一版本 0.4.0"]
+        WS["Cargo.toml<br/>workspace：core + desktop/src-tauri<br/>统一版本 0.5.0"]
 
         subgraph DESKTOP["desktop/ 桌面程序"]
             direction TB

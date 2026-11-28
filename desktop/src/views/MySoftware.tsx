@@ -28,7 +28,7 @@ import { useSpringThumb } from "@/lib/useSpringThumb";
 import { RollingNumber } from "@/components/RollingNumber";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/dialog";
-import { navigate, notify, request, useWorkspace } from "@/lib/api";
+import { navigate, notify, request, useWorkspaceSelector } from "@/lib/api";
 import {
   bytes,
   date,
@@ -45,11 +45,13 @@ import {
   stateLabels,
   type SoftwareProject,
 } from "@/lib/software";
-import { Markdown, openRepository } from "./NewDownload";
+import { Markdown } from "@/components/Markdown";
+import { openRepository } from "@/lib/navigation";
+import { downloadFavorite } from "@/lib/actions";
 import { UpdateFeed } from "./Updates";
 import { pasteSource } from "@/lib/pasteSource";
 import { useWideLayout } from "@/components/PageRail";
-import { downloadFavorite, SoftwareOverview } from "./RailPanels";
+import { SoftwareOverview } from "./RailPanels";
 
 const filters = [
   ["all", "全部"],
@@ -68,7 +70,26 @@ const verificationLabels: Record<string, string> = {
 
 export function MySoftware() {
   const visible = usePageActive();
-  const { snapshot, connected } = useWorkspace();
+  const { snapshot, connected } = useWorkspaceSelector(
+    (workspace) => ({
+      snapshot: workspace.snapshot,
+      connected: workspace.connected,
+    }),
+    (prev, next) =>
+      prev.connected === next.connected &&
+      prev.snapshot?.historyRevision === next.snapshot?.historyRevision &&
+      prev.snapshot?.checking.active === next.snapshot?.checking.active &&
+      prev.snapshot?.checking.done === next.snapshot?.checking.done &&
+      prev.snapshot?.checking.total === next.snapshot?.checking.total &&
+      prev.snapshot?.checking.current === next.snapshot?.checking.current &&
+      prev.snapshot?.settings.autoCheck === next.snapshot?.settings.autoCheck &&
+      prev.snapshot?.settings.watchIntervalMs === next.snapshot?.settings.watchIntervalMs &&
+      prev.snapshot?.apiStatus.error === next.snapshot?.apiStatus.error &&
+      JSON.stringify(prev.snapshot?.favorites ?? null) ===
+        JSON.stringify(next.snapshot?.favorites ?? null) &&
+      JSON.stringify(prev.snapshot?.watchState ?? null) ===
+        JSON.stringify(next.snapshot?.watchState ?? null),
+  );
   const [tab, setTab] = useState<"software" | "feed">("software");
   const [filter, setFilter] = useState<Filter>("all");
   const viewThumb = useSpringThumb(tab);
@@ -79,7 +100,6 @@ export function MySoftware() {
   const [pageSize, setPageSize] = usePageSize("software");
   const [locals, setLocals] = useState<LocalSoftware[] | null>(null);
   const [error, setError] = useState("");
-  const [revision, refresh] = useState(0);
   const [selection, select] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [input, setInput] = useState("");
@@ -106,7 +126,7 @@ export function MySoftware() {
     return () => {
       cancelled = true;
     };
-  }, [visible, connected, snapshot?.historyRevision, revision]);
+  }, [visible, connected, snapshot?.historyRevision]);
 
   const projects = useMemo(
     () => (snapshot ? buildProjects(snapshot, locals ?? []) : []),
@@ -596,8 +616,8 @@ export function MySoftware() {
                         </div>
                         <div className="sw-owner">
                           <span>{owner}</span>
-                          {labels.map((label) => (
-                            <span className="sw-label" key={label}>
+                          {labels.map((label, index) => (
+                            <span className="sw-label" key={`${index}-${label}`}>
                               {label}
                             </span>
                           ))}
@@ -784,7 +804,9 @@ function SoftwareInspector({
   onUnwatch(): void;
   onRun(fn: () => Promise<unknown>): Promise<void>;
 }) {
-  const { snapshot } = useWorkspace();
+  const watchAutoDownload = useWorkspaceSelector(
+    (workspace) => workspace.snapshot?.settings.watchAutoDownload ?? false,
+  );
   const close = useRef<HTMLButtonElement>(null);
   const [events, setEvents] = useState<UpdateEvent[] | null>(null);
   const [notes, setNotes] = useState<string | null>(null);
@@ -826,7 +848,7 @@ function SoftwareInspector({
   const rule = entry?.rule;
   const autoDownload =
     rule?.autoDownloadOverride ??
-    ((snapshot?.settings.watchAutoDownload ?? false) || !!rule?.autoDownload);
+    (watchAutoDownload || !!rule?.autoDownload);
   return (
     <aside
       className="inspector sw-inspector"
@@ -1002,7 +1024,9 @@ function ProjectSettings({
   project: SoftwareProject;
   onClose(): void;
 }) {
-  const { snapshot } = useWorkspace();
+  const watchAutoDownload = useWorkspaceSelector(
+    (workspace) => workspace.snapshot?.settings.watchAutoDownload ?? false,
+  );
   const { busy, run, active } = useJob();
   const saved = project.entry?.rule ?? {
     includePrerelease: false,
@@ -1013,7 +1037,7 @@ function ProjectSettings({
     ...saved,
     autoDownload:
       saved.autoDownloadOverride ??
-      ((snapshot?.settings.watchAutoDownload ?? false) || saved.autoDownload),
+      (watchAutoDownload || saved.autoDownload),
   });
   const [group, setGroup] = useState(project.entry?.group ?? "");
   const [tags, setTags] = useState(project.entry?.tags?.join(", ") ?? "");
