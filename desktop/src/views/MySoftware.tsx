@@ -81,6 +81,9 @@ export function MySoftware() {
       prev.snapshot?.checking.active === next.snapshot?.checking.active &&
       prev.snapshot?.checking.done === next.snapshot?.checking.done &&
       prev.snapshot?.checking.total === next.snapshot?.checking.total &&
+      prev.snapshot?.checking.current === next.snapshot?.checking.current &&
+      prev.snapshot?.settings.autoCheck === next.snapshot?.settings.autoCheck &&
+      prev.snapshot?.settings.watchIntervalMs === next.snapshot?.settings.watchIntervalMs &&
       prev.snapshot?.apiStatus.error === next.snapshot?.apiStatus.error &&
       JSON.stringify(prev.snapshot?.favorites ?? null) ===
         JSON.stringify(next.snapshot?.favorites ?? null) &&

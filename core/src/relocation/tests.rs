@@ -70,6 +70,57 @@ fn fixture() -> (tempfile::TempDir, Locations, PathBuf, PathBuf) {
     (root, locations, source, target)
 }
 
+#[cfg(windows)]
+#[test]
+fn github_token_is_copied_before_switch_and_removed_from_source_after_startup() {
+    const TOKEN: &str = "test_only_migration_token";
+
+    struct ClearTokens<'a>([&'a Path; 2]);
+    impl Drop for ClearTokens<'_> {
+        fn drop(&mut self) {
+            for path in self.0 {
+                let _ = credentials::clear_token(path);
+            }
+        }
+    }
+
+    for rollback in [false, true] {
+        let (_root, locations, source, target) = fixture();
+        let _cleanup = ClearTokens([&source, &target]);
+        credentials::set_token(&source, Some(TOKEN)).unwrap();
+        locations.migrate(&source, &target, true).unwrap();
+        locations.verify_before_start().unwrap();
+        assert_eq!(
+            credentials::get_token(&source).unwrap().as_deref(),
+            Some(TOKEN)
+        );
+        assert_eq!(
+            credentials::get_token(&target).unwrap().as_deref(),
+            Some(TOKEN)
+        );
+        assert!(!fs::read_to_string(&locations.config_file)
+            .unwrap()
+            .contains(TOKEN));
+
+        if rollback {
+            locations.rollback("模拟新目录启动失败").unwrap();
+            assert_eq!(
+                credentials::get_token(&source).unwrap().as_deref(),
+                Some(TOKEN)
+            );
+            assert!(credentials::get_token(&target).unwrap().is_none());
+        } else {
+            locations.mark_started().unwrap();
+            locations.finish().unwrap();
+            assert!(credentials::get_token(&source).unwrap().is_none());
+            assert_eq!(
+                credentials::get_token(&target).unwrap().as_deref(),
+                Some(TOKEN)
+            );
+        }
+    }
+}
+
 #[test]
 fn both_backup_choices_preserve_records_and_only_clean_owned_data_after_startup() {
     for keep in [true, false] {

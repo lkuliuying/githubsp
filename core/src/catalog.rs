@@ -84,6 +84,18 @@ struct Cache {
     inflight: HashMap<String, std::sync::Weak<tokio::sync::watch::Sender<bool>>>,
     next_allowed: u64,
     status: ApiStatus,
+    auth_generation: u64,
+}
+
+impl Cache {
+    fn sync_auth(&mut self, auth_generation: u64) {
+        if self.auth_generation != auth_generation {
+            *self = Self {
+                auth_generation,
+                ..Self::default()
+            };
+        }
+    }
 }
 
 /// 预览时查询附件大小的结果；查不到时不影响下载，留到下载时确定。
@@ -161,31 +173,28 @@ impl Catalog {
         }
     }
     pub async fn next_allowed(&self) -> u64 {
-        self.cache.lock().await.next_allowed
+        let mut cache = self.cache.lock().await;
+        cache.sync_auth(self.network.current_with_auth_generation().1);
+        cache.next_allowed
     }
 
     /// 最近一次 GitHub 接口/Atom 调用的配额状态。
     pub async fn api_status(&self) -> ApiStatus {
-        self.cache.lock().await.status.clone()
+        self.api_status_with_auth_generation().await.0
+    }
+
+    pub(crate) async fn api_status_with_auth_generation(&self) -> (ApiStatus, u64) {
+        let mut cache = self.cache.lock().await;
+        cache.sync_auth(self.network.current_with_auth_generation().1);
+        (cache.status.clone(), cache.auth_generation)
     }
 
     async fn get(&self, path: &[&str], query: &[(&str, String)]) -> Result<serde_json::Value> {
         if self.token.is_cancelled() {
             return Err(DownloadError::cancelled());
         }
-        let network = self.network.current();
-        let mut url = Url::parse(&network.api_base)
-            .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "官方接口配置错误"))?;
-        url.path_segments_mut()
-            .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "官方接口地址无效"))?
-            .extend(path);
-        if !query.is_empty() {
-            url.query_pairs_mut()
-                .extend_pairs(query.iter().map(|(k, v)| (*k, v)));
-        }
-        let key = url.to_string();
         // 按 URL 去重并发中的重复请求（singleflight），同时允许不同仓库的请求无锁并发执行。
-        let (etag, _inflight_tx) = loop {
+        let (network, auth_generation, url, key, etag, inflight_tx) = loop {
             let wait_rx = {
                 let mut cache = tokio::select! {
                     _ = self.token.cancelled() => return Err(DownloadError::cancelled()),
@@ -194,6 +203,18 @@ impl Catalog {
                 if self.token.is_cancelled() {
                     return Err(DownloadError::cancelled());
                 }
+                let (network, auth_generation) = self.network.current_with_auth_generation();
+                cache.sync_auth(auth_generation);
+                let mut url = Url::parse(&network.api_base)
+                    .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "官方接口配置错误"))?;
+                url.path_segments_mut()
+                    .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "官方接口地址无效"))?
+                    .extend(path);
+                if !query.is_empty() {
+                    url.query_pairs_mut()
+                        .extend_pairs(query.iter().map(|(k, v)| (*k, v)));
+                }
+                let key = url.to_string();
                 let now = now_ms();
                 if let Some(cached) = cache.entries.get(&key) {
                     if now.saturating_sub(cached.checked) < 60_000 {
@@ -210,7 +231,7 @@ impl Catalog {
                     let tx = Arc::new(tx);
                     cache.inflight.insert(key.clone(), Arc::downgrade(&tx));
                     let etag = cache.entries.get(&key).and_then(|v| v.etag.clone());
-                    break (etag, tx);
+                    break (network, auth_generation, url, key, etag, tx);
                 }
             };
             if let Some(mut rx) = wait_rx {
@@ -280,6 +301,9 @@ impl Catalog {
             };
             {
                 let mut cache = self.cache.lock().await;
+                if auth_generation != self.network.current_with_auth_generation().1 {
+                    return Err(DownloadError::cancelled());
+                }
                 cache.status.remaining = remaining;
                 cache.status.limit = limit;
                 cache.status.reset_at = reset_at;
@@ -338,6 +362,9 @@ impl Catalog {
             }
         };
         let mut cache = self.cache.lock().await;
+        if auth_generation != self.network.current_with_auth_generation().1 {
+            return Err(DownloadError::cancelled());
+        }
         cache.inflight.remove(&key);
         let result = match outcome {
             Outcome::NotModified => {
@@ -372,7 +399,7 @@ impl Catalog {
             }
         };
         drop(cache);
-        let _ = _inflight_tx.send(true);
+        let _ = inflight_tx.send(true);
         result
     }
 
@@ -617,7 +644,7 @@ impl Catalog {
         let repository = resource.repository()?;
         let url = Url::parse(&format!("https://github.com/{repository}/releases.atom"))
             .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "仓库地址无效"))?;
-        let network = self.network.current();
+        let (network, auth_generation) = self.network.current_with_auth_generation();
         let operation = async {
             let mut response = network
                 .client
@@ -662,6 +689,10 @@ impl Catalog {
             result = tokio::time::timeout(Duration::from_secs(15), operation) => result.map_err(|_| DownloadError::new(ErrorKind::Network, "GitHub 版本源请求超时"))?
         };
         let mut cache = self.cache.lock().await;
+        if auth_generation != self.network.current_with_auth_generation().1 {
+            return result;
+        }
+        cache.sync_auth(auth_generation);
         cache.status.updated_at = Some(now_ms());
         match &result {
             Ok(_) => {
@@ -957,6 +988,96 @@ fn retry_delay_ms(value: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn token_changes_clear_cooldown_and_ignore_old_rate_limit_responses() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio::sync::oneshot;
+
+        async fn accept_request(listener: &TcpListener, authenticated: bool) -> TcpStream {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                request.push_str(&line);
+            }
+            assert_eq!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer test_token\r\n"),
+                authenticated
+            );
+            socket
+        }
+
+        const LIMITED: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        const OK: &[u8] =
+            b"HTTP/1.1 200 OK\r\nX-RateLimit-Remaining: 49\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shared = SharedNetwork::new(Network {
+            api_base: format!("http://{}", listener.local_addr().unwrap()),
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            ..Network::production().unwrap()
+        });
+        let catalog = Catalog::new_shared(shared.clone());
+        let (started, pending) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            accept_request(&listener, false)
+                .await
+                .write_all(LIMITED)
+                .await
+                .unwrap();
+            accept_request(&listener, true)
+                .await
+                .write_all(OK)
+                .await
+                .unwrap();
+            let mut old = accept_request(&listener, true).await;
+            started.send(()).unwrap();
+            accept_request(&listener, false)
+                .await
+                .write_all(OK)
+                .await
+                .unwrap();
+            released.await.unwrap();
+            old.write_all(LIMITED).await.unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            assert!(catalog.get(&["first"], &[]).await.is_err());
+            assert!(catalog.next_allowed().await > now_ms());
+            assert!(catalog.api_status().await.error.is_some());
+
+            shared.set_github_token(Some("test_token".into()));
+            assert_eq!(catalog.next_allowed().await, 0);
+            assert!(catalog.api_status().await.error.is_none());
+            assert!(catalog.get(&["first"], &[]).await.is_ok());
+
+            let old_catalog = catalog.clone();
+            let old_request = tokio::spawn(async move { old_catalog.get(&["second"], &[]).await });
+            pending.await.unwrap();
+            shared.set_github_token(None);
+            assert!(catalog.api_status().await.remaining.is_none());
+            assert!(catalog.get(&["second"], &[]).await.is_ok());
+            release.send(()).unwrap();
+            assert_eq!(
+                old_request.await.unwrap().unwrap_err().kind,
+                ErrorKind::Cancelled
+            );
+            assert_eq!(catalog.next_allowed().await, 0);
+            assert_eq!(catalog.api_status().await.remaining, Some(49));
+            assert!(catalog.api_status().await.error.is_none());
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn parse_atom_accepts_real_github_release_tag_links() {

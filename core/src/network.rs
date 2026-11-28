@@ -4,7 +4,10 @@ use crate::{
 };
 use reqwest::{header, Client, Response, StatusCode};
 use serde::Deserialize;
-use std::time::{Duration, Instant, SystemTime};
+use std::{
+    sync::{Arc, RwLock},
+    time::{Duration, Instant, SystemTime},
+};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -94,16 +97,18 @@ pub struct Network {
 
 /// 进程内可热替换的网络配置句柄，供 Engine、Catalog、Manager 共享。
 #[derive(Clone)]
-pub struct SharedNetwork(std::sync::Arc<std::sync::RwLock<std::sync::Arc<Network>>>);
+pub struct SharedNetwork(Arc<RwLock<(Arc<Network>, u64)>>);
 
 impl SharedNetwork {
     pub fn new(network: Network) -> Self {
-        Self(std::sync::Arc::new(std::sync::RwLock::new(
-            std::sync::Arc::new(network),
-        )))
+        Self(Arc::new(RwLock::new((Arc::new(network), 0))))
     }
 
-    pub fn current(&self) -> std::sync::Arc<Network> {
+    pub fn current(&self) -> Arc<Network> {
+        self.current_with_auth_generation().0
+    }
+
+    pub(crate) fn current_with_auth_generation(&self) -> (Arc<Network>, u64) {
         self.0
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -115,7 +120,19 @@ impl SharedNetwork {
             .0
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = std::sync::Arc::new(network);
+        if guard.0.github_token != network.github_token {
+            guard.1 = guard.1.wrapping_add(1);
+        }
+        guard.0 = Arc::new(network);
+    }
+
+    pub(crate) fn set_github_token(&self, token: Option<String>) {
+        let mut guard = self
+            .0
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::make_mut(&mut guard.0).github_token = token;
+        guard.1 = guard.1.wrapping_add(1);
     }
 }
 
@@ -237,7 +254,7 @@ impl Network {
                 crate::source::parse_release_url(&asset.browser_download_url)
                     .is_ok_and(|parsed| parsed.url == source.url)
             })?;
-            let mut sha256 = asset
+            let sha256 = asset
                 .digest
                 .as_deref()
                 .and_then(|digest| digest.strip_prefix("sha256:").map(str::to_owned))
@@ -245,19 +262,28 @@ impl Network {
                     digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
                 })
                 .map(|digest| digest.to_ascii_lowercase());
-            if sha256.is_none() {
-                sha256 = self.lookup_checksum_asset(&assets, &source.filename).await;
-            }
-            Some(Metadata {
-                asset_id: asset.id,
-                size: asset.size,
-                sha256,
-            })
+            Some((
+                Metadata {
+                    asset_id: asset.id,
+                    size: asset.size,
+                    sha256,
+                },
+                assets,
+            ))
         };
-        tokio::select! {
-            _ = token.cancelled() => None,
-            result = tokio::time::timeout(self.probe_timeout, lookup) => result.ok().flatten(),
+        let (mut metadata, assets) = tokio::select! {
+            _ = token.cancelled() => return None,
+            result = tokio::time::timeout(self.probe_timeout, lookup) => result.ok().flatten()?,
+        };
+        if metadata.sha256.is_none() {
+            let timeout = self.probe_timeout.min(Duration::from_secs(2));
+            let checksum = self.lookup_checksum_asset(&assets, &source.filename);
+            metadata.sha256 = tokio::select! {
+                _ = token.cancelled() => return None,
+                result = tokio::time::timeout(timeout, checksum) => result.ok().flatten(),
+            };
         }
+        Some(metadata)
     }
 
     async fn lookup_checksum_asset(
@@ -639,6 +665,74 @@ pub fn protocol(message: impl Into<String>) -> DownloadError {
 #[cfg(test)]
 mod checksum_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn checksum_timeout_preserves_release_asset_metadata() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let source = crate::source::parse_release_url(
+            "https://github.com/test/repo/releases/download/v1/file.zip",
+        )
+        .unwrap();
+        let body = serde_json::json!({"assets": [
+            {"id": 17, "size": 1024, "name": "file.zip", "browser_download_url": source.url.as_str()},
+            {"id": 18, "size": 256, "name": "SHA256SUMS",
+             "browser_download_url": "https://github.com/test/repo/releases/download/v1/SHA256SUMS"}
+        ]}).to_string();
+        let (proxy_requested, mut proxy_request) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut api, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut api);
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            api.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            drop(api);
+            let (proxy, _) = listener.accept().await.unwrap();
+            let mut request = String::new();
+            let mut reader = BufReader::new(proxy);
+            reader.read_line(&mut request).await.unwrap();
+            assert!(request.starts_with("CONNECT github.com:443 "));
+            proxy_requested.send(()).unwrap();
+            // 保持代理连接打开，但不回复校验和请求。
+            std::future::pending::<()>().await;
+            drop(reader);
+        });
+        let network = Network {
+            client: Client::builder()
+                .no_proxy()
+                .proxy(reqwest::Proxy::https(&endpoint).unwrap())
+                .build()
+                .unwrap(),
+            api_base: endpoint,
+            probe_timeout: Duration::from_millis(750),
+            ..Network::production().unwrap()
+        };
+        let metadata = network
+            .metadata(&source, &CancellationToken::new())
+            .await
+            .unwrap();
+        proxy_request.try_recv().unwrap();
+        assert_eq!(metadata.asset_id, Some(17));
+        assert_eq!(metadata.size, 1024);
+        assert!(metadata.sha256.is_none());
+        server.abort();
+    }
 
     #[test]
     fn parses_common_release_checksum_formats() {

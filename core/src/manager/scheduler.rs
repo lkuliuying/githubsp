@@ -133,6 +133,7 @@ impl Actor {
                 }
                 if let Some(active) = self.actives.get_mut(id) {
                     active.stop = Some(action);
+                    active.resume_after_pause = false;
                     active.token.cancel();
                 }
                 record.task.status = if matches!(action, Action::Pause) {
@@ -611,5 +612,39 @@ impl Actor {
         }
         self.closing = true;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pause_after_resume_while_pausing_keeps_task_paused() {
+        let root = tempfile::tempdir().unwrap();
+        let mut actor = super::super::diagnostic_tests::actor(&root.path().join("tasks.sqlite3"));
+        actor
+            .create(
+                DEFAULT_DIAGNOSTIC_URL.into(),
+                root.path().into(),
+                CreateOptions::default(),
+            )
+            .unwrap();
+        let id = actor.records[0].task.id.clone();
+        assert!(actor.start_next().unwrap());
+
+        actor.action(&id, Action::Pause).unwrap();
+        assert_eq!(actor.records[0].task.status, TaskStatus::Pausing);
+        actor.action(&id, Action::Resume).unwrap();
+        assert!(actor.actives[&id].resume_after_pause);
+        actor.action(&id, Action::Pause).unwrap();
+        actor.finish(&id, Err(DownloadError::cancelled())).unwrap();
+
+        assert_eq!(actor.records[0].task.status, TaskStatus::Paused);
+        assert_eq!(
+            actor.store.task(&id).unwrap().unwrap().task.status,
+            TaskStatus::Paused
+        );
+        assert!(!actor.start_next().unwrap());
     }
 }

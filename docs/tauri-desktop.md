@@ -98,7 +98,7 @@ cargo fmt -p githubsp-desktop --check
 
 v0.4.0 候选新增 `core/src/selection.rs`，由版本页和收藏自动下载共用附件选择逻辑。规则通过 `WatchRule.preference` 持久化，缺失时保持旧显式通配符的语义；未知架构或多个候选不自动决定。版本页的 `selectAssets` 为只读建议，下载创建仍经过原目录及来源校验。
 
-代理配置保存在 `Settings.network`。宿主启动时读取设置并创建 Engine/Catalog 共用的 reqwest 客户端；保存配置不改变正在进行的传输，重启后生效。支持直连、系统代理及 HTTP/HTTPS 自定义代理，不接受 URL 内嵌凭据。仅启用当前 reqwest 的 `system-proxy` 功能，未升级其版本。数据目录、兼容性与恢复步骤见 [数据与存储](data-storage.md)。
+代理配置保存在 `Settings.network`。宿主启动时读取设置并创建 Engine/Catalog 共用的 reqwest 客户端；保存配置后替换在用客户端，新的请求立即使用，正在进行的传输沿用原客户端直到重新开始。支持直连、系统代理及 HTTP/HTTPS/SOCKS5（`socks5://`、`socks5h://`）自定义代理，不接受 URL 内嵌凭据。启用 reqwest 的 `system-proxy` 与 `socks` 功能，未升级其版本。GitHub PAT 由 `core/src/credentials.rs` 存入 Windows 凭据管理器，只附加在发往 api.github.com 的请求上。数据目录、兼容性与恢复步骤见 [数据与存储](data-storage.md)。
 
 ## v0.7.0 本地验收补充
 

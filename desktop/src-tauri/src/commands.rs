@@ -469,7 +469,7 @@ pub async fn dispatch(
             include_prerelease,
         } => {
             let result = catalog.browse(&input, page, include_prerelease).await;
-            let _ = manager.api_status(catalog.api_status().await).await;
+            let _ = manager.refresh_api_status(catalog).await;
             return value(result.map_err(|e| e.to_string())?);
         }
         Request::Preview {
@@ -581,22 +581,20 @@ pub async fn dispatch(
             return value(status);
         }
         Request::SetGithubToken { token } => {
-            let dir = service.directory.clone();
             let cleaned = match token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(raw) => Some(
                     githubsp_lib::credentials::validate_token(raw).map_err(|e| e.to_string())?,
                 ),
                 None => None,
             };
-            let to_save = cleaned.clone();
-            let status = tauri::async_runtime::spawn_blocking(move || {
-                githubsp_lib::credentials::set_token(&dir, to_save.as_deref())
-            })
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
+            let status = githubsp_lib::credentials::TokenStatus {
+                configured: cleaned.is_some(),
+                hint: cleaned
+                    .as_deref()
+                    .map(githubsp_lib::credentials::mask_token),
+            };
             let snapshot = manager
-                .set_github_token(cleaned)
+                .set_github_token(service.directory.clone(), cleaned)
                 .await
                 .map_err(|e| e.to_string())?;
             return value(json!({ "status": status, "snapshot": snapshot }));

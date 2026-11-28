@@ -4,7 +4,7 @@ mod files;
 #[cfg(test)]
 mod tests;
 
-use crate::{error::Result, preflight, store::Store};
+use crate::{credentials, error::Result, preflight, store::Store};
 pub use files::DirectoryGuard;
 use files::{error, Entry};
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,8 @@ pub struct Migration {
     pub phase: Phase,
     files: Vec<Entry>,
     target_database: Option<Entry>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    move_github_token: bool,
 }
 
 pub fn overlap(a: &Path, b: &Path) -> bool {
@@ -239,6 +241,9 @@ impl Locations {
                 }
             }
             Store::validate_database(&pending.target.join("tasks.sqlite3"))?;
+            if pending.move_github_token && credentials::get_token(&pending.target)?.is_none() {
+                return Err(error("目标目录缺少迁移的 GitHub Token"));
+            }
         }
         Ok(())
     }
@@ -267,6 +272,28 @@ impl Locations {
         }
         let source = pending.source.clone();
         Store::validate_database(&source.join("tasks.sqlite3"))?;
+        // 清理目标目录里复制出的 Token 只是收尾：失败时记日志，不能挡住恢复原数据目录。
+        if pending.move_github_token {
+            let cleanup = || -> Result<()> {
+                let _target_guard = if pending.target.try_exists()? {
+                    Some(DirectoryGuard::acquire(&pending.target)?)
+                } else {
+                    None
+                };
+                let source_token = credentials::get_token(&source)?;
+                if source_token.is_some()
+                    && credentials::get_token(&pending.target)? == source_token
+                {
+                    credentials::clear_token(&pending.target)?;
+                }
+                Ok(())
+            };
+            if let Err(cleanup_error) = cleanup() {
+                crate::logging::warn(&format!(
+                    "回退迁移时未能清理目标目录的 GitHub Token 副本：{cleanup_error}"
+                ));
+            }
+        }
         state.message = Some(format!(
             "{reason}；已恢复原数据目录。目标目录中的迁移副本保留在 {}，未覆盖或删除原数据。",
             pending.target.display()
@@ -300,6 +327,10 @@ impl Locations {
             return Err(error("当前数据位置已变化，请重启后重试"));
         }
         Store::validate_database(&source.join("tasks.sqlite3"))?;
+        let github_token = credentials::get_token(&source)?;
+        if credentials::get_token(&target)?.is_some() {
+            return Err(error("目标数据目录已有 GitHub Token，无法覆盖现有凭据"));
+        }
         let mut pending = Migration {
             id: uuid::Uuid::new_v4().to_string(),
             source: source.clone(),
@@ -308,6 +339,7 @@ impl Locations {
             phase: Phase::Prepared,
             files: Vec::new(),
             target_database: None,
+            move_github_token: false,
         };
         state.active = Some(source.clone());
         state.pending = Some(pending.clone());
@@ -331,9 +363,14 @@ impl Locations {
         pending.files = entries;
         pending.target_database = Some(files::entry(&target, Path::new("tasks.sqlite3"))?);
         pending.phase = Phase::Verified;
+        pending.move_github_token = github_token.is_some();
         state.pending = Some(pending.clone());
         boundary(Phase::Verified)?;
         self.save(&state)?;
+        // 先记录凭据复制意图，重启回退时可以清理目标条目；原条目留到新目录启动成功。
+        if let Some(token) = github_token.as_deref() {
+            credentials::set_token(&target, Some(token))?;
+        }
         pending.phase = Phase::Switched;
         state.pending = Some(pending);
         state.active = Some(target);
@@ -353,6 +390,12 @@ impl Locations {
         pending.phase = Phase::Cleanup;
         state.pending = Some(pending.clone());
         self.save(&state)?;
+        if pending.move_github_token {
+            credentials::clear_token(&pending.source)?;
+            pending.move_github_token = false;
+            state.pending = Some(pending.clone());
+            self.save(&state)?;
+        }
         let message = if pending.keep_backup {
             format!(
                 "数据目录已更改。原目录作为备份保留：{}。下载任务已暂停，可手动继续。",

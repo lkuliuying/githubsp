@@ -245,13 +245,20 @@ export function QueueOverview({
       cancelled = true;
     };
   }, [visible, connected, snapshot?.historyRevision]);
-  const history = useCompletedHistory(visible, 4);
+  // 历史按添加时间排序；取第一页再按完成时间挑最近 4 条，先加入、后完成的任务也能出现。
+  const history = useCompletedHistory(visible, 100);
   const locals = useLocalSoftware(visible);
   const projects = useMemo(
     () => (snapshot && locals ? buildProjects(snapshot, locals) : []),
     [snapshot, locals],
   );
-  const recent = history?.items ?? [];
+  const recent = useMemo(
+    () =>
+      [...(history?.items ?? [])]
+        .sort((a, b) => (b.task.completedAt ?? 0) - (a.task.completedAt ?? 0))
+        .slice(0, 4),
+    [history],
+  );
   const todayBytes = todayStats?.downloadedBytes ?? 0;
   const todayCount = todayStats?.completedCount ?? 0;
   return (

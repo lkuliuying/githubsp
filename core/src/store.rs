@@ -482,7 +482,27 @@ impl Store {
             .transpose()
     }
     pub fn set_json<T: serde::Serialize>(&self, key: &str, value: &T) -> Result<()> {
-        self.connection.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, serde_json::to_string(value)?])?;
+        Self::write_json(&self.connection, key, value)
+    }
+
+    pub(crate) fn save_network_settings(
+        &mut self,
+        settings: &Settings,
+        diagnostics: &[crate::model::RouteReport],
+    ) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        Self::write_json(&transaction, "preferences", settings)?;
+        Self::write_json(&transaction, "diagnostics", diagnostics)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    fn write_json<T: serde::Serialize + ?Sized>(
+        connection: &Connection,
+        key: &str,
+        value: &T,
+    ) -> Result<()> {
+        connection.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, serde_json::to_string(value)?])?;
         Ok(())
     }
     pub fn save_order(&mut self, records: &[StoredTask]) -> Result<()> {

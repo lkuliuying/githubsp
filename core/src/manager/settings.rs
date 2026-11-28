@@ -136,14 +136,12 @@ impl Actor {
         Ok(())
     }
 
-    pub(super) fn sync_network(&mut self, next_network: crate::network::Network) -> Result<()> {
-        let routes = next_network.routes.clone();
-        self.engine.replace_network(next_network);
-        self.diagnostics
-            .retain(|report| routes.iter().any(|route| route.id == report.id));
-        for route in &routes {
-            if !self.diagnostics.iter().any(|r| r.id == route.id) {
-                self.diagnostics.push(RouteReport {
+    fn diagnostics_for_routes(&self, routes: &[crate::network::Route]) -> Vec<RouteReport> {
+        let mut diagnostics = self.diagnostics.clone();
+        diagnostics.retain(|report| routes.iter().any(|route| route.id == report.id));
+        for route in routes {
+            if !diagnostics.iter().any(|r| r.id == route.id) {
+                diagnostics.push(RouteReport {
                     id: route.id.clone(),
                     name: route.name.clone(),
                     checked_at: 0,
@@ -153,20 +151,24 @@ impl Actor {
                 });
             }
         }
-        self.store.set_json("diagnostics", &self.diagnostics)?;
-        Ok(())
+        diagnostics
     }
 
-    pub(super) fn set_github_token(&mut self, token: Option<String>) -> Result<()> {
+    pub(super) fn set_github_token(
+        &mut self,
+        token: Option<String>,
+        persist: impl FnOnce(Option<&str>) -> Result<()>,
+    ) -> Result<()> {
         let cleaned = token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
-        if self.engine.live_network.is_some() {
-            let next_network = crate::network::Network::production_with_token(
-                &self.settings.network,
-                cleaned.clone(),
-            )?;
-            self.sync_network(next_network)?;
+        // 凭据写入和生效由同一个 actor 串行处理，写入成功后只切换内存状态。
+        persist(cleaned.as_deref())?;
+        if let Some(network) = &self.engine.live_network {
+            network.set_github_token(cleaned.clone());
+        } else {
+            self.engine.network.github_token = cleaned.clone();
         }
         self.github_token = cleaned;
+        self.api_status = ApiStatus::default();
         self.publish();
         Ok(())
     }
@@ -217,9 +219,13 @@ impl Actor {
                 &settings.network,
                 self.github_token.clone(),
             )?;
-            self.sync_network(next_network)?;
+            let diagnostics = self.diagnostics_for_routes(&next_network.routes);
+            self.store.save_network_settings(&settings, &diagnostics)?;
+            self.engine.replace_network(next_network);
+            self.diagnostics = diagnostics;
+        } else {
+            self.store.set_json("preferences", &settings)?;
         }
-        self.store.set_json("preferences", &settings)?;
         self.engine.limiter.set(settings.limit_kib);
         self.engine.connections.set(settings.connections);
         if settings.limit_kib != 0 {
@@ -242,5 +248,85 @@ impl Actor {
         self.settings = settings;
         self.publish();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_write_failure_rolls_back_preferences_and_keeps_live_network() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tasks.sqlite3");
+        let mut actor = super::super::diagnostic_tests::actor(&path);
+        actor
+            .store
+            .set_json("preferences", &actor.settings)
+            .unwrap();
+        let database = rusqlite::Connection::open(&path).unwrap();
+        database
+            .execute_batch(
+                "CREATE TRIGGER block_diagnostics BEFORE INSERT ON settings
+                 WHEN NEW.key = 'diagnostics'
+                 BEGIN SELECT RAISE(ABORT, 'diagnostics write failed'); END;",
+            )
+            .unwrap();
+        let mut settings = actor.settings.clone();
+        settings.network.mirrors = vec!["https://mirror.example.com/".into()];
+        assert!(actor.update_settings(settings.clone()).is_err());
+        assert_ne!(actor.store.settings().unwrap().network, settings.network);
+        assert_ne!(actor.settings.network, settings.network);
+        assert_eq!(actor.engine.current_network().routes.len(), 3);
+        assert!(actor.diagnostics.is_empty());
+
+        database
+            .execute_batch("DROP TRIGGER block_diagnostics")
+            .unwrap();
+        actor.update_settings(settings.clone()).unwrap();
+        assert_eq!(actor.store.settings().unwrap().network, settings.network);
+        assert_eq!(actor.settings.network, settings.network);
+        assert_eq!(actor.engine.current_network().routes.len(), 4);
+        assert_eq!(actor.diagnostics.len(), 4);
+    }
+
+    #[test]
+    fn credential_write_failure_keeps_previous_token_and_status() {
+        let root = tempfile::tempdir().unwrap();
+        let mut actor = super::super::diagnostic_tests::actor(&root.path().join("tasks.sqlite3"));
+        let old = "test_old_token";
+        let mut saved = None;
+        actor
+            .set_github_token(Some(old.into()), |token| {
+                saved = token.map(str::to_owned);
+                Ok(())
+            })
+            .unwrap();
+        actor.api_status.error = Some("配额耗尽".into());
+
+        for proposed in [Some("test_new_token".into()), None] {
+            let result = actor.set_github_token(proposed, |_| {
+                Err(DownloadError::new(ErrorKind::Permission, "测试写入失败"))
+            });
+            assert_eq!(result.unwrap_err().kind, ErrorKind::Permission);
+            assert_eq!(saved.as_deref(), Some(old));
+            assert_eq!(actor.github_token.as_deref(), Some(old));
+            assert_eq!(
+                actor.engine.current_network().github_token.as_deref(),
+                Some(old)
+            );
+            assert_eq!(actor.api_status.error.as_deref(), Some("配额耗尽"));
+        }
+
+        actor
+            .set_github_token(None, |token| {
+                saved = token.map(str::to_owned);
+                Ok(())
+            })
+            .unwrap();
+        assert!(saved.is_none());
+        assert!(actor.github_token.is_none());
+        assert!(actor.engine.current_network().github_token.is_none());
+        assert!(actor.api_status.error.is_none());
     }
 }

@@ -195,7 +195,7 @@ impl Workspace {
     ) -> Result<DownloadedFile> {
         self.validate()?;
         validate_filename(filename)?;
-        // 单分片优先尝试零拷贝原子硬链发布，避免翻倍磁盘 I/O 与空间占用；不支持硬链时回退到临时副本。
+        // 单分片优先直接移动发布，避免额外复制；无法移动时回退到临时副本。
         if checkpoint.parts.len() == 1 {
             let part = &checkpoint.parts[0];
             if part

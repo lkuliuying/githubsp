@@ -467,9 +467,7 @@ impl Library {
                 finished_at: Some(now_ms()),
             })
             .await?;
-        self.manager
-            .api_status(self.catalog.api_status().await)
-            .await?;
+        self.manager.refresh_api_status(&self.catalog).await?;
         if let Some(error) = first_error {
             crate::logging::warn(&format!("部分收藏检查失败：{error}"));
         }
@@ -550,9 +548,7 @@ impl Library {
                     .get_or_insert_with(|| "仓库暂无公开正式版".into());
                 favorite.next_check = Some(now_ms().saturating_add(RETRY_BASE_MS.max(interval)));
             }
-            self.manager
-                .api_status(self.catalog.api_status().await)
-                .await?;
+            self.manager.refresh_api_status(&self.catalog).await?;
             return Ok(Checked {
                 release: None,
                 favorite,
@@ -572,9 +568,7 @@ impl Library {
         };
         let full = release.clone();
         let notify = apply_watch_release(&mut favorite, &mut entry, release, interval);
-        self.manager
-            .api_status(self.catalog.api_status().await)
-            .await?;
+        self.manager.refresh_api_status(&self.catalog).await?;
         if !assets.is_empty() {
             let key = assets
                 .iter()

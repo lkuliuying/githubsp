@@ -27,8 +27,11 @@ try {
     Invoke-DesktopCheck 'frontend-lint' { pnpm --dir desktop lint }
     Invoke-DesktopCheck 'frontend-test' { pnpm --dir desktop test }
     Invoke-DesktopCheck 'frontend-build' { pnpm --dir desktop build }
+    # 管道协议客户端测试只用 Node 内置模块，每次都跑；Harness 与 MCP 测试需要先安装 integrations/agent-tools 的依赖。
     if ($IncludeAgentSnapshot) {
         Invoke-DesktopCheck 'agent-plugin-test' { node --test integrations/agent-tools/tests/*.test.mjs }
+    } else {
+        Invoke-DesktopCheck 'agent-client-test' { node --test integrations/agent-tools/tests/client.test.mjs }
     }
     Invoke-DesktopCheck 'rust-test' { cargo test -p githubsp-core -p githubsp-desktop @verificationCargoArgs }
     Invoke-DesktopCheck 'rust-clippy' { cargo clippy --workspace --all-targets @verificationCargoArgs -- -D warnings }

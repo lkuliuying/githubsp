@@ -142,6 +142,34 @@ mod diagnostic_tests {
     }
 
     #[tokio::test]
+    async fn closing_request_channel_drops_buffered_progress_acks_before_joining_workers() {
+        let root = tempfile::tempdir().unwrap();
+        let mut actor = actor(&root.path().join("tasks.sqlite3"));
+        let (ack, received) = oneshot::channel();
+        assert!(actor
+            .progress_tx
+            .send((
+                "测试任务".into(),
+                ProgressMessage {
+                    update: EngineUpdate::Status(TaskStatus::Downloading, None),
+                    ack,
+                },
+            ))
+            .await
+            .is_ok());
+        // 没有活跃下载时，select 不会先取走缓冲中的进度消息。
+        let worker = tokio::spawn(async move {
+            assert!(received.await.is_err());
+            Ok(Vec::new())
+        });
+        let reply = attach(&mut actor, worker);
+        tokio::time::timeout(Duration::from_secs(2), actor.run())
+            .await
+            .unwrap();
+        assert_eq!(reply.await.unwrap().unwrap_err().kind, ErrorKind::Cancelled);
+    }
+
+    #[tokio::test]
     async fn panicked_or_aborted_worker_releases_busy_state_and_allows_another_round() {
         for panics in [true, false] {
             let root = tempfile::tempdir().unwrap();
@@ -284,7 +312,7 @@ enum Operation {
     DismissSuggestion(String, String),
     Diagnose(ReleaseSource, DiagnosticSource),
     Settings(Settings),
-    SetGithubToken(Option<String>),
+    SetGithubToken(PathBuf, Option<String>),
     Reorder(Vec<String>, u64),
     Acknowledge,
     AddFavorite(String),
@@ -302,7 +330,7 @@ enum Operation {
     AckWatch(Option<String>),
     WatchRule(String, WatchRule),
     CheckProgress(CheckProgress),
-    ApiStatus(ApiStatus),
+    ApiStatus(ApiStatus, u64),
     Action(String, Action),
     RemoveCompleted(u64),
     Shutdown,
@@ -446,8 +474,13 @@ impl Manager {
             .run(move |store, _| store.today_stats(since_ms))
             .await
     }
-    pub async fn set_github_token(&self, token: Option<String>) -> Result<Snapshot> {
-        self.request(Operation::SetGithubToken(token)).await
+    pub async fn set_github_token(
+        &self,
+        data_dir: PathBuf,
+        token: Option<String>,
+    ) -> Result<Snapshot> {
+        self.request(Operation::SetGithubToken(data_dir, token))
+            .await
     }
     pub async fn create(&self, url: String, directory: PathBuf) -> Result<Snapshot> {
         self.create_with(url, directory, CreateOptions::default())
@@ -705,8 +738,9 @@ impl Manager {
     pub async fn checking(&self, progress: CheckProgress) -> Result<Snapshot> {
         self.request(Operation::CheckProgress(progress)).await
     }
-    pub async fn api_status(&self, status: ApiStatus) -> Result<Snapshot> {
-        self.request(Operation::ApiStatus(status)).await
+    pub async fn refresh_api_status(&self, catalog: &crate::catalog::Catalog) -> Result<Snapshot> {
+        let (status, generation) = catalog.api_status_with_auth_generation().await;
+        self.request(Operation::ApiStatus(status, generation)).await
     }
     pub async fn route(
         &self,
@@ -893,6 +927,7 @@ impl Actor {
                         active.token.cancel();
                     }
                     self.progress_rx.close();
+                    while self.progress_rx.recv().await.is_some() {}
                     for active in actives {
                         if let Err(error) = active.worker.await {
                             crate::logging::error(&format!("下载任务退出异常：{error}"));
@@ -1186,7 +1221,9 @@ impl Actor {
                 }
             }
             Operation::Settings(settings) => self.update_settings(settings),
-            Operation::SetGithubToken(token) => self.set_github_token(token),
+            Operation::SetGithubToken(data_dir, token) => self.set_github_token(token, |token| {
+                crate::credentials::set_token(&data_dir, token).map(|_| ())
+            }),
             Operation::Reorder(ids, revision) => self.reorder(ids, revision),
             Operation::Acknowledge => {
                 self.notices.clear();
@@ -1225,9 +1262,16 @@ impl Actor {
                 self.publish();
                 Ok(())
             }
-            Operation::ApiStatus(status) => {
-                self.api_status = status;
-                self.publish();
+            Operation::ApiStatus(status, generation) => {
+                if self
+                    .engine
+                    .live_network
+                    .as_ref()
+                    .is_none_or(|network| network.current_with_auth_generation().1 == generation)
+                {
+                    self.api_status = status;
+                    self.publish();
+                }
                 Ok(())
             }
             Operation::Action(id, action) => self.action(&id, action),

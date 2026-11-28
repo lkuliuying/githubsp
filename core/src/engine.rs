@@ -44,17 +44,44 @@ impl Reporter {
     }
 
     pub async fn emit(&self, update: EngineUpdate) -> Result<()> {
+        Self::wait_for_ack(self.enqueue(update).await?).await
+    }
+
+    async fn enqueue(&self, update: EngineUpdate) -> Result<Option<oneshot::Receiver<Result<()>>>> {
         if let Some(sender) = &self.sender {
             let (ack, received) = oneshot::channel();
             sender
                 .send(ProgressMessage { update, ack })
                 .await
                 .map_err(|_| DownloadError::new(ErrorKind::Storage, "任务管理器已关闭"))?;
+            Ok(Some(received))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn wait_for_ack(received: Option<oneshot::Receiver<Result<()>>>) -> Result<()> {
+        if let Some(received) = received {
             received
                 .await
                 .map_err(|_| DownloadError::new(ErrorKind::Storage, "恢复信息未能确认保存"))??;
         }
         Ok(())
+    }
+
+    async fn update_checkpoint(
+        &self,
+        checkpoint: &Mutex<Checkpoint>,
+        update: impl FnOnce(&mut Checkpoint),
+    ) -> Result<()> {
+        let received = {
+            let mut checkpoint = checkpoint.lock().await;
+            update(&mut checkpoint);
+            self.enqueue(EngineUpdate::Checkpoint(checkpoint.clone()))
+                .await?
+        };
+        // 快照按修改顺序入队，等待数据库确认时允许其他分片继续提交。
+        Self::wait_for_ack(received).await
     }
 }
 
@@ -381,9 +408,10 @@ impl Engine {
                 checkpoint.downloaded(),
             )
             .await?;
+            reporter
+                .emit(EngineUpdate::Checkpoint(checkpoint.clone()))
+                .await?;
             let shared = Arc::new(Mutex::new(checkpoint));
-            let snapshot = shared.lock().await.clone();
-            reporter.emit(EngineUpdate::Checkpoint(snapshot)).await?;
             let switching = last_route.as_ref().is_some_and(|id| *id != probe.route.id);
             reporter
                 .emit(EngineUpdate::SelectedRoute(
@@ -428,14 +456,12 @@ impl Engine {
                         let runtime = tokio::runtime::Handle::current();
                         let result = tokio::task::spawn_blocking(move || {
                             work.assemble(&checked, &filename, &cancel, |publication| {
-                                runtime.block_on(async {
-                                    let snapshot = {
-                                        let mut checkpoint = publish_checkpoint.lock().await;
+                                runtime.block_on(publisher.update_checkpoint(
+                                    &publish_checkpoint,
+                                    |checkpoint| {
                                         checkpoint.publication = Some(publication);
-                                        checkpoint.clone()
-                                    };
-                                    publisher.emit(EngineUpdate::Checkpoint(snapshot)).await
-                                })
+                                    },
+                                ))
                             })
                         })
                         .await
@@ -515,16 +541,15 @@ impl Engine {
                         let current = shared.lock().await.clone();
                         if !can_resume(&current, &probe, expected.as_deref()) {
                             workspace.clear_parts()?;
-                            let snapshot = {
-                                let mut guard = shared.lock().await;
-                                *guard = fresh_checkpoint(
-                                    &probe,
-                                    expected.clone(),
-                                    self.connections.get(),
-                                );
-                                guard.clone()
-                            };
-                            reporter.emit(EngineUpdate::Checkpoint(snapshot)).await?;
+                            reporter
+                                .update_checkpoint(&shared, |checkpoint| {
+                                    *checkpoint = fresh_checkpoint(
+                                        &probe,
+                                        expected.clone(),
+                                        self.connections.get(),
+                                    );
+                                })
+                                .await?;
                         }
                     }
                 }
@@ -844,16 +869,76 @@ impl Transfer {
         file.flush().await?;
         file.sync_data().await?;
         part.sha256 = format!("{:x}", hasher.clone().finalize());
-        let snapshot = {
-            let mut checkpoint = self.checkpoint.lock().await;
-            checkpoint.parts[index] = part;
-            checkpoint.clone()
-        };
-        // 先释放分片锁再等待数据库确认，避免多连接互相阻塞；同时保持落盘先于恢复点持久化。
-        self.reporter.emit(EngineUpdate::Checkpoint(snapshot)).await
+        self.reporter
+            .update_checkpoint(&self.checkpoint, |checkpoint| {
+                checkpoint.parts[index] = part
+            })
+            .await
     }
 }
 
 fn join_error(error: tokio::task::JoinError) -> DownloadError {
     DownloadError::new(ErrorKind::Io, format!("文件处理任务异常：{error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::pin;
+
+    #[tokio::test]
+    async fn checkpoint_updates_enqueue_in_order_without_waiting_for_previous_ack() {
+        let probe = Probe {
+            route: network::Route {
+                id: "direct".into(),
+                name: "直连".into(),
+                prefix: None,
+            },
+            total: Some(2 * MIN_SEGMENT),
+            etag: None,
+            range_supported: true,
+            bytes: 0,
+            seconds: 1.0,
+        };
+        let checkpoint = Mutex::new(fresh_checkpoint(&probe, None, 2));
+        let (reporter, mut updates) = Reporter::channel();
+        let capacity = updates.max_capacity();
+        for _ in 0..capacity {
+            reporter
+                .enqueue(EngineUpdate::Status(TaskStatus::Downloading, None))
+                .await
+                .unwrap();
+        }
+        let mut first = pin!(reporter.update_checkpoint(&checkpoint, |state| {
+            state.parts[0].downloaded = 10;
+        }));
+        let mut second = pin!(reporter.update_checkpoint(&checkpoint, |state| {
+            state.parts[1].downloaded = 20;
+        }));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(checkpoint.try_lock().is_err());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        updates.try_recv().unwrap();
+        assert!(futures_util::poll!(&mut first).is_pending());
+        for _ in 1..capacity {
+            updates.try_recv().unwrap();
+        }
+        assert!(futures_util::poll!(&mut second).is_pending());
+
+        let first_message = updates.try_recv().unwrap();
+        let second_message = updates.try_recv().unwrap();
+        for (message, expected) in [(&first_message, [10, 0]), (&second_message, [10, 20])] {
+            let EngineUpdate::Checkpoint(snapshot) = &message.update else {
+                panic!("应收到恢复点快照");
+            };
+            assert_eq!(
+                [snapshot.parts[0].downloaded, snapshot.parts[1].downloaded],
+                expected
+            );
+        }
+        second_message.ack.send(Ok(())).unwrap();
+        second.await.unwrap();
+        first_message.ack.send(Ok(())).unwrap();
+        first.await.unwrap();
+    }
 }
