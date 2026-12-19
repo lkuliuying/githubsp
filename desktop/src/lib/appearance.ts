@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { request } from "./api";
 
 /** 外观：浅色 / 深色 / 跟随系统，以及主题色。只保存在本机。 */
 export type ThemeMode = "light" | "dark" | "system";
@@ -47,6 +49,7 @@ export function applyAppearance() {
   const root = document.documentElement;
   root.classList.toggle("dark", state.dark);
   root.dataset.accent = state.accent;
+  if (isTauri()) void request("setWindowTheme", { dark: state.dark }).catch(() => {});
 }
 
 function update(next: Partial<Omit<Appearance, "dark">>) {

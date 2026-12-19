@@ -27,6 +27,7 @@ import {
   duration,
   fileStateLabels,
   relativeTime,
+  activeTask,
   running,
   statusLabels,
   terminal,
@@ -57,8 +58,7 @@ const resumable = (task: Task) =>
 const matches: Record<Exclude<Filter, "done">, (task: Task) => boolean> = {
   unfinished: (task) => !terminal(task.status),
   active: (task) =>
-    (running(task.status) && task.status !== "waiting_network") ||
-    task.status === "queued",
+    activeTask(task) || task.status === "queued",
   paused: (task) => ["paused", "waiting_network"].includes(task.status),
   failed: (task) => task.status === "failed",
 };
@@ -391,7 +391,7 @@ export const Queue = memo(function Queue() {
             <span>
               <i className="live-dot" />
               <strong>
-                <RollingNumber value={tasks.filter((t) => running(t.status) && t.status !== "waiting_network").length} />
+                <RollingNumber value={tasks.filter(activeTask).length} />
               </strong>
               正在处理
             </span>

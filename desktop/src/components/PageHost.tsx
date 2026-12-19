@@ -9,6 +9,8 @@ import {
 import type { View } from "@/lib/api";
 import { PageActivity } from "./PageActivity";
 
+const order = { queue: 0, new: 1, software: 2, settings: 3 };
+
 export const PageHost = memo(function PageHost({
   view,
   pages,
@@ -16,6 +18,7 @@ export const PageHost = memo(function PageHost({
   view: View;
   pages: Record<View, ComponentType>;
 }) {
+  const previous = useRef(view);
   const [visited, setVisited] = useState<View[]>([view]);
   const host = useRef<HTMLDivElement>(null);
   const shown = visited.includes(view) ? visited : [...visited, view];
@@ -23,6 +26,11 @@ export const PageHost = memo(function PageHost({
     setVisited((old) => (old.includes(view) ? old : [...old, view]));
   }, [view]);
   useLayoutEffect(() => {
+    if (previous.current !== view) {
+      const direction = order[view] > order[previous.current] ? "down" : "up";
+      previous.current = view;
+      host.current?.querySelector(".page-frame:not([hidden])")?.setAttribute("data-direction", direction);
+    }
     const focused = document.activeElement;
     if (
       focused instanceof HTMLElement &&

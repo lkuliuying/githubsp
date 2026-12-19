@@ -210,6 +210,7 @@ export interface Bootstrap {
   version: string;
   migrationAllowed: boolean;
   systemReduceMotion: boolean;
+  micaSupported: boolean;
   locationState: { message: string | null; pending: unknown } | null;
 }
 export interface Asset {
@@ -297,6 +298,8 @@ export const running = (status: TaskStatus) =>
     "cancelling",
     "waiting_network",
   ].includes(status);
+export const activeTask = (task: Task) =>
+  running(task.status) && task.status !== "waiting_network";
 export const terminal = (status: TaskStatus) =>
   ["completed", "cancelled"].includes(status);
 export const unread = (snapshot: Snapshot, favorite: Favorite) =>

@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "motion/react";
+import { POPOVER_VARIANTS, useOverlayMotion } from "@/lib/motion";
 import { MoreHorizontal } from "lucide-react";
 import { Button } from "./ui/button";
 
@@ -21,6 +23,7 @@ export function Menu({
   items: (MenuItem | false | null | undefined)[];
   disabled?: boolean;
 }) {
+  const animation = useOverlayMotion(POPOVER_VARIANTS);
   const [open, setOpen] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -33,9 +36,12 @@ export function Menu({
       setOpen(false);
       return;
     }
+    el.inert = false;
+    el.removeAttribute("aria-hidden");
     const rect = button.getBoundingClientRect();
-    // 菜单入场动画会缩放自身，用触发按钮测量实际 zoom。
-    const zoom = button.offsetWidth ? rect.width / button.offsetWidth || 1 : 1;
+    // 按钮按压和菜单入场都会缩放，优先使用应用设置的布局比例。
+    const zoom = Number(document.documentElement.style.getPropertyValue("--ui-zoom"))
+      || (button.offsetWidth ? rect.width / button.offsetWidth : 1) || 1;
     const bottom = Math.max(8, Math.min(innerHeight - 8, rect.bottom + 4));
     const top = Math.min(innerHeight - 8, Math.max(8, rect.top - 4));
     const below = innerHeight - bottom - 8;
@@ -62,6 +68,8 @@ export function Menu({
     window.addEventListener("blur", hide);
     el.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
     return () => {
+      el.inert = true;
+      el.setAttribute("aria-hidden", "true");
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("focusin", outside);
       window.removeEventListener("scroll", scroll, true);
@@ -114,24 +122,28 @@ export function Menu({
       >
         <MoreHorizontal size={16} />
       </Button>
-      {open && !disabled && createPortal(
-        <div ref={list} className="menu-list" role="menu" aria-label={label}>
-          {shown.map((item) => (
-            <button
-              key={item.label}
-              role="menuitem"
-              className={item.danger ? "danger-text" : ""}
-              disabled={item.disabled}
-              onClick={() => {
-                close();
-                item.onSelect();
-              }}
-            >
-              {item.icon}
-              {item.label}
-            </button>
-          ))}
-        </div>,
+      {createPortal(
+        <AnimatePresence>
+          {open && !disabled && (
+            <motion.div {...animation} ref={list} className="menu-list" role="menu" aria-label={label}>
+              {shown.map((item) => (
+                <button
+                  key={item.label}
+                  role="menuitem"
+                  className={item.danger ? "danger-text" : ""}
+                  disabled={item.disabled}
+                  onClick={() => {
+                    close();
+                    item.onSelect();
+                  }}
+                >
+                  {item.icon}
+                  {item.label}
+                </button>
+              ))}
+            </motion.div>
+          )}
+        </AnimatePresence>,
         document.body,
       )}
     </div>

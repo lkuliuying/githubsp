@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { Fragment, memo } from "react";
 // 侧边栏滑块的弹簧动画在 useSpringThumb 里，改编自 yetone/magpie（MIT），见 THIRD_PARTY_NOTICES.md。
 import {
   Download,
@@ -9,7 +9,35 @@ import {
 import { navigate, useWorkspaceSelector } from "@/lib/api";
 import { useSpringThumb } from "@/lib/useSpringThumb";
 import { RollingNumber } from "@/components/RollingNumber";
-import { unread } from "@/lib/model";
+import { activeTask, bytes, terminal, unread } from "@/lib/model";
+import { AnimatePresence, motion } from "motion/react";
+import { BANNER_VARIANTS, useOverlayMotion } from "@/lib/motion";
+import icon from "@/assets/app-icon.svg";
+
+function Activity() {
+  const animation = useOverlayMotion(BANNER_VARIANTS);
+  const { activeCount, speed } = useWorkspaceSelector(({ snapshot }) => ({
+    activeCount: snapshot?.tasks.filter(activeTask).length ?? 0,
+    speed: snapshot?.tasks.reduce((sum, task) => sum + task.speed, 0) ?? 0,
+  }));
+  return (
+    <AnimatePresence>
+      {(activeCount > 0 || speed > 0) && (
+        <motion.button
+          {...animation}
+          type="button"
+          className="sidebar-activity"
+          onClick={() => navigate("queue")}
+        >
+          <span>
+            <strong><i className="live-dot" />{bytes(speed)}/s</strong>
+            <small>{activeCount} 个进行中</small>
+          </span>
+        </motion.button>
+      )}
+    </AnimatePresence>
+  );
+}
 
 const items = [
   { view: "queue", label: "下载队列", icon: Download },
@@ -24,9 +52,7 @@ export const Navigation = memo(function Navigation({ reduced }: { reduced: boole
     return {
       view: workspace.view,
       unfinished: snap
-        ? snap.tasks.filter(
-            (task) => !["completed", "cancelled"].includes(task.status),
-          ).length
+        ? snap.tasks.filter((task) => !terminal(task.status)).length
         : 0,
       updates: snap
         ? snap.favorites.filter((favorite) => unread(snap, favorite)).length
@@ -40,29 +66,35 @@ export const Navigation = memo(function Navigation({ reduced }: { reduced: boole
   });
   return (
     <aside className="sidebar">
+      <div className="sidebar-brand" data-tauri-drag-region>
+        <img src={icon} alt="" width="22" height="22" draggable={false} />
+        GitHubSP
+      </div>
       <nav aria-label="主导航" ref={root}>
         <span className="nav-top-hl" ref={thumb} aria-hidden="true" />
         {items.map(({ view: key, label, icon: Icon }) => (
-          <button
-            key={key}
-            data-view={key}
-            aria-current={view === key ? "page" : undefined}
-            className={`nav-item ${view === key ? "active" : ""} ${key === "settings" ? "nav-settings" : ""}`}
-            onClick={() => navigate(key)}
-          >
-            <Icon size={16} strokeWidth={1.6} />
-            <span>{label}</span>
-            {key === "queue" && unfinished > 0 && (
-              <small>
-                <RollingNumber value={unfinished} />
-              </small>
-            )}
-            {key === "software" && updates > 0 && (
-              <small>
-                <RollingNumber value={updates} />
-              </small>
-            )}
-          </button>
+          <Fragment key={key}>
+            {key === "settings" && <Activity />}
+            <button
+              data-view={key}
+              aria-current={view === key ? "page" : undefined}
+              className={`nav-item ${view === key ? "active" : ""} ${key === "settings" ? "nav-settings" : ""}`}
+              onClick={() => navigate(key)}
+            >
+              <Icon size={16} strokeWidth={1.6} />
+              <span>{label}</span>
+              {key === "queue" && unfinished > 0 && (
+                <small>
+                  <RollingNumber value={unfinished} />
+                </small>
+              )}
+              {key === "software" && updates > 0 && (
+                <small>
+                  <RollingNumber value={updates} />
+                </small>
+              )}
+            </button>
+          </Fragment>
         ))}
       </nav>
     </aside>

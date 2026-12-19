@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { AnimatePresence, motion } from "motion/react";
+import { BANNER_VARIANTS, useOverlayMotion } from "@/lib/motion";
 import { Link, X } from "lucide-react";
 import { notify, request } from "@/lib/api";
 import {
@@ -118,36 +120,42 @@ export const ClipboardPrompt = memo(function ClipboardPrompt({ enabled }: { enab
     };
   }, [enabled]);
 
-  if (!suggestion) return null;
-  const text = describeSuggestion(suggestion);
+  const animation = useOverlayMotion(BANNER_VARIANTS);
+  const text = suggestion && describeSuggestion(suggestion);
   return (
-    <div className="clipboard-prompt" role="status">
-      <span className="clipboard-prompt-icon">
-        <Link size={15} />
-      </span>
-      <div className="clipboard-prompt-text">
-        <strong title={text.title}>{text.title}</strong>
-        {text.detail && <small>{text.detail}</small>}
-      </div>
-      <Button
-        size="sm"
-        variant="default"
-        onClick={() => {
-          setSuggestion(null);
-          open(suggestion);
-        }}
-      >
-        {text.action}
-      </Button>
-      <Button
-        size="icon"
-        variant="ghost"
-        aria-label="忽略剪贴板链接"
-        tooltip="忽略"
-        onClick={() => setSuggestion(null)}
-      >
-        <X size={15} />
-      </Button>
-    </div>
+    <AnimatePresence>
+      {suggestion && text && (
+        <motion.div {...animation} className="clipboard-banner">
+          <div className="clipboard-prompt" role="status">
+            <span className="clipboard-prompt-icon">
+              <Link size={15} />
+            </span>
+            <div className="clipboard-prompt-text">
+              <strong title={text.title}>{text.title}</strong>
+              {text.detail && <small>{text.detail}</small>}
+            </div>
+            <Button
+              size="sm"
+              variant="default"
+              onClick={() => {
+                setSuggestion(null);
+                open(suggestion);
+              }}
+            >
+              {text.action}
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label="忽略剪贴板链接"
+              tooltip="忽略"
+              onClick={() => setSuggestion(null)}
+            >
+              <X size={15} />
+            </Button>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 });

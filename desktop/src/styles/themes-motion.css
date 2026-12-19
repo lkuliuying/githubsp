@@ -115,13 +115,33 @@
 .dark [data-swatch="purple"] { --swatch: #a796f7; }
 .dark [data-swatch="graphite"] { --swatch: #d4d4d8; }
 
-/* ===== 动效（新一轮第三批）：时长与曲线参考 Fluent 2，进入用先快后慢，控制在 300ms 内 ===== */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-new(root) {
+  z-index: 1;
+}
+.sidebar-activity .live-dot {
+  animation: activity-pulse 2.4s ease-in-out infinite;
+}
+@keyframes activity-pulse {
+  50% { opacity: 0.65; box-shadow: 0 0 0 3px var(--accent-soft); }
+}
+.reduce-motion .sidebar-activity .live-dot {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-activity .live-dot { animation: none; }
+}
 :root {
   --dur-fast: 120ms;
-  --dur-base: 200ms;
+  --dur-base: 180ms;
   --dur-slow: 280ms;
-  --ease-out: cubic-bezier(0.1, 0.9, 0.2, 1);
+  --ease-out: cubic-bezier(0.2, 0.85, 0.25, 1);
 }
+button,
 .button,
 .tabs button,
 .nav-item,
@@ -138,10 +158,17 @@ select {
     color var(--dur-fast) var(--ease-out),
     border-color var(--dur-fast) var(--ease-out),
     box-shadow var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
+    opacity var(--dur-fast) var(--ease-out),
+    scale var(--dur-fast) var(--ease-out);
 }
-.button:not(:disabled):active {
-  transform: scale(0.98);
+:where(button, .button):not(:disabled, .drag-handle, .task-name-button):active {
+  scale: 0.98;
+}
+.reduce-motion :where(button, .button):active {
+  scale: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :where(button, .button):active { scale: none !important; }
 }
 .task-row,
 .sw-row,
@@ -149,17 +176,16 @@ select {
 .asset-row {
   transition: background-color var(--dur-fast) var(--ease-out);
 }
-.page-frame:not([hidden]) {
+.page-frame[data-direction]:not([hidden]) {
   animation: page-in var(--dur-base) var(--ease-out);
+}
+.page-frame[data-direction="up"] {
+  --page-offset: -6px;
 }
 @keyframes page-in {
   from {
     opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
+    transform: translateY(var(--page-offset, 6px));
   }
 }
 .inspector {
@@ -168,61 +194,12 @@ select {
 @keyframes panel-in {
   from {
     opacity: 0;
-    transform: translateX(16px);
+    transform: translateX(6px);
   }
   to {
     opacity: 1;
     transform: none;
   }
-}
-.menu-list {
-  transform-origin: top right;
-  animation: menu-in 150ms var(--ease-out);
-}
-.menu-list.is-up {
-  transform-origin: bottom right;
-}
-@keyframes menu-in {
-  from {
-    opacity: 0;
-    transform: scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.modal-overlay {
-  animation: fade-in var(--dur-base) var(--ease-out);
-}
-.modal {
-  animation: dialog-in var(--dur-base) var(--ease-out);
-}
-@keyframes dialog-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.toast {
-  animation: toast-in var(--dur-base) var(--ease-out);
-}
-@keyframes toast-in {
-  from {
-    opacity: 0;
-    transform: translateX(-50%) translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(-50%);
-  }
-}
-.notice-panel {
-  animation: panel-in var(--dur-base) var(--ease-out);
 }
 /* 新加入的任务：从上方滑入并短暂高亮，提示「已经加进来了」。 */
 .task-row.is-new {
@@ -244,22 +221,6 @@ select {
   }
   100% {
     background-color: transparent;
-  }
-}
-
-/* 消息提示放在顶部（标题栏下方），比底部更容易看到 */
-.toast {
-  top: 62px;
-  bottom: auto;
-}
-@keyframes toast-in {
-  from {
-    opacity: 0;
-    transform: translateX(-50%) translateY(-8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(-50%);
   }
 }
 
@@ -451,14 +412,13 @@ select {
   z-index: 40;
   width: 336px;
   padding: 14px;
-  background: var(--surface);
+  background: var(--surface-elevated);
   border: 1px solid var(--border);
   border-radius: 10px;
-  box-shadow: var(--shadow);
+  box-shadow: var(--inner-highlight), var(--shadow-md);
   color: var(--ink);
   white-space: normal;
   transform-origin: top right;
-  animation: menu-in 160ms var(--ease-out);
 }
 .limit-panel form {
   display: flex;
@@ -543,7 +503,7 @@ select {
   display: none;
 }
 .limit-success svg {
-  animation: dialog-in var(--dur-base) var(--ease-out);
+  animation: page-in var(--dur-base) var(--ease-out);
 }
 .limit-panel.is-done form {
   opacity: 0.08;

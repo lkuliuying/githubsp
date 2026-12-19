@@ -10,6 +10,8 @@ use service::Service;
 use std::sync::{atomic::Ordering, Arc, Mutex};
 use tauri::{Emitter, Manager};
 
+struct MicaSupported(bool);
+
 fn main() {
     if let Err(error) = run() {
         eprintln!("GitHubSP 启动失败：{error}");
@@ -131,11 +133,23 @@ fn run_with_startup(startup: platform::Startup) -> Result<(), Box<dyn std::error
     let app = tauri::Builder::default()
         .manage(service.clone())
         .invoke_handler(tauri::generate_handler![commands::dispatch])
+        .on_page_load(|webview, payload| {
+            // 等页面应用本地外观后再显示透明窗口，避免首屏闪白。
+            if webview.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+            {
+                show_main(webview.app_handle());
+            }
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
             *activation.lock().map_err(|_| "窗口激活状态异常")? = Some(handle.clone());
             install_tray(app.handle())?;
-            show_main(&handle);
+            let mica = app
+                .get_webview_window("main")
+                .and_then(|window| window.hwnd().ok())
+                .is_some_and(|hwnd| platform::enable_mica(hwnd.0));
+            app.manage(MicaSupported(mica));
             // 窗口和服务就绪后才把迁移标记为已投入使用。
             if let Some(locations) = &locations {
                 locations.mark_started()?;

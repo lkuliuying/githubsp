@@ -105,13 +105,6 @@ select {
   margin-top: 6px;
   overflow-wrap: anywhere;
 }
-.toast {
-  left: calc(50% + 106px);
-  bottom: 22px;
-}
-.notice-panel {
-  top: 54px;
-}
 @container shell (max-width: 859px) {
   .sidebar {
     width: 184px;
@@ -304,9 +297,6 @@ select {
 .sw-row:hover {
   background: var(--surface-muted);
 }
-.sw-row.is-selected {
-  background: color-mix(in srgb, var(--accent-soft) 44%, var(--surface));
-}
 .sw-row:has(.task-name-button:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: -3px;
@@ -434,11 +424,14 @@ dd.sw-file-issue {
   padding: 5px;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
+  background: var(--surface-elevated);
   border: 1px solid var(--border);
   border-radius: 9px;
-  box-shadow: var(--shadow);
-  animation: view-in 0.12s ease-out;
+  box-shadow: var(--inner-highlight), var(--shadow-md);
+  transform-origin: top right;
+}
+.menu-list.is-up {
+  transform-origin: bottom right;
 }
 .menu-list button {
   flex: none;

@@ -12,5 +12,5 @@ applyAppearance();
 if (!isNotice) applyZoom();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <ConfirmProvider>{isNotice ? <NoticeApp /> : <App />}</ConfirmProvider>,
+  isNotice ? <ConfirmProvider><NoticeApp /></ConfirmProvider> : <App />,
 );

@@ -1,3 +1,4 @@
+import { AnimatePresence } from "motion/react";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDownToLine,
@@ -772,12 +773,14 @@ export const MySoftware = memo(function MySoftware() {
         />
       </Modal>
 
-      {editing && (
-        <ProjectSettings
-          project={editing}
-          onClose={() => setEditing(null)}
-        />
-      )}
+      <AnimatePresence>
+        {editing && (
+          <ProjectSettings
+            project={editing}
+            onClose={() => setEditing(null)}
+          />
+        )}
+      </AnimatePresence>
     </section>
   );
 });

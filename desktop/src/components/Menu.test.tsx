@@ -39,3 +39,21 @@ it("菜单在焦点移出、窗口缩放或禁用时关闭", () => {
   rerender(<Menu label="更多" items={items} disabled />);
   expect(screen.queryByRole("menu")).toBeNull();
 });
+
+it("方向键循环并跳过禁用项，Esc 关闭后焦点回到触发按钮", () => {
+  render(<Menu label="更多" items={[
+    ...items,
+    { label: "不可用", disabled: true, onSelect: vi.fn() },
+    { label: "末项", onSelect: vi.fn() },
+  ]} />);
+  const trigger = screen.getByRole("button");
+  fireEvent.click(trigger);
+  const [first, , last] = screen.getAllByRole("menuitem");
+  fireEvent.keyDown(first, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(last);
+  fireEvent.keyDown(last, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(first);
+  fireEvent.keyDown(first, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});

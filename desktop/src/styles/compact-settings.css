@@ -4,10 +4,6 @@
   margin-inline: 0;
   padding: 16px 24px;
 }
-.app-shell {
-  width: calc(100vw / var(--ui-zoom, 1));
-  height: calc(100vh / var(--ui-zoom, 1));
-}
 .queue-page h1,
 .new-page h1 {
   font-size: 18px;
@@ -240,6 +236,24 @@
 @container shell (max-width: 740px) {
   .sidebar {
     width: 140px;
+  }
+  .sidebar nav {
+    padding-inline: 8px;
+  }
+  .nav-top-hl {
+    inset-inline: 8px;
+  }
+  .sidebar-brand {
+    padding-inline: 14px;
+  }
+  .window-tools .window-control {
+    width: 36px;
+  }
+  #page-header-slot {
+    padding-right: 4px;
+  }
+  .toast {
+    left: calc(50% + 70px);
   }
   .page-header .count-label {
     display: none;

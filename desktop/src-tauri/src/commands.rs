@@ -22,6 +22,9 @@ use tauri::{AppHandle, Manager, State};
 )]
 pub enum Request {
     Bootstrap,
+    SetWindowTheme {
+        dark: bool,
+    },
     Snapshot,
     Software {
         query: String,
@@ -369,6 +372,19 @@ pub async fn dispatch(
 ) -> Result<Value, String> {
     let service = state.inner().clone();
     match request {
+        Request::SetWindowTheme { dark } => {
+            let theme = if dark {
+                tauri::Theme::Dark
+            } else {
+                tauri::Theme::Light
+            };
+            for label in ["main", "notice"] {
+                if let Some(window) = app.get_webview_window(label) {
+                    let _ = window.set_theme(Some(theme));
+                }
+            }
+            return Ok(Value::Null);
+        }
         Request::Close if exit_if_failed(&app, &service) => return Ok(Value::Null),
         Request::Exit => {
             tauri::async_runtime::spawn(quit(app, service));
@@ -487,9 +503,15 @@ pub async fn dispatch(
                 .transpose()
                 .map_err(|e| e.to_string())?;
             let migration_allowed = location_state.as_ref().is_some_and(|s| s.pending.is_none());
-            return Ok(
-                json!({ "snapshot": snapshot, "directory": service.directory, "version": env!("CARGO_PKG_VERSION"), "migrationAllowed": migration_allowed, "locationState": location_state, "systemReduceMotion": platform::system_reduce_motion() }),
-            );
+            return Ok(json!({
+                "snapshot": snapshot,
+                "directory": service.directory,
+                "version": env!("CARGO_PKG_VERSION"),
+                "migrationAllowed": migration_allowed,
+                "locationState": location_state,
+                "systemReduceMotion": platform::system_reduce_motion(),
+                "micaSupported": app.state::<crate::MicaSupported>().0,
+            }));
         }
         Request::Snapshot => manager.snapshot().await,
         Request::SelectAssets {
@@ -896,7 +918,8 @@ pub async fn dispatch(
             }
             return Ok(Value::Null);
         }
-        Request::Exit
+        Request::SetWindowTheme { .. }
+        | Request::Exit
         | Request::Restart
         | Request::Migrate { .. }
         | Request::ChooseDirectory { .. }
@@ -912,6 +935,10 @@ mod tests {
     #[test]
     fn request_contract_rejects_unknown_actions_and_preserves_camel_case() {
         assert!(action("execute").is_err());
+        assert!(matches!(
+            serde_json::from_value::<Request>(json!({"type":"setWindowTheme","dark":true})),
+            Ok(Request::SetWindowTheme { dark: true })
+        ));
         let request: Request = serde_json::from_value(json!({"type":"browse","input":"https://github.com/a/b","page":1,"includePrerelease":false})).unwrap();
         assert!(matches!(
             request,

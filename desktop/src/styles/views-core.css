@@ -8,7 +8,8 @@
   grid-template-rows: minmax(0, 1fr);
   position: relative;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--inner-highlight), var(--shadow-sm);
   border-radius: 12px;
   overflow: hidden;
 }
@@ -109,8 +110,19 @@
   position: relative;
   min-height: 88px;
 }
-.task-row.is-selected {
-  background: color-mix(in srgb, var(--accent-soft) 44%, var(--surface));
+.task-row.is-selected,
+.sw-row.is-selected {
+  background: color-mix(in srgb, var(--accent-soft) 58%, var(--surface));
+}
+.task-row.is-selected::before,
+.sw-row.is-selected::before {
+  content: "";
+  position: absolute;
+  inset: 10px auto 10px 0;
+  width: 2.5px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+  pointer-events: none;
 }
 .task-row:hover {
   background: var(--surface-muted);
@@ -307,17 +319,6 @@
   overflow: auto;
   border-left: 1px solid var(--border);
   background: var(--surface);
-  animation: inspector-in 0.18s cubic-bezier(0.25, 0.8, 0.25, 1);
-}
-@keyframes inspector-in {
-  from {
-    transform: translateX(12px);
-    opacity: 0.7;
-  }
-  to {
-    transform: translateX(0);
-    opacity: 1;
-  }
 }
 .inspector-title {
   display: flex;
@@ -1090,7 +1091,8 @@
   color: var(--muted);
 }
 .settings-preferences {
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--inner-highlight), var(--shadow-sm);
   border-radius: 12px;
   background: var(--surface);
   overflow: hidden;
@@ -1275,12 +1277,17 @@
   border-radius: 50%;
   margin-left: 2px;
 }
+.modal-portal {
+  display: contents;
+}
+.modal[data-state="closed"] {
+  pointer-events: none !important;
+}
 .modal-overlay {
   position: fixed;
   inset: 0;
   z-index: 40;
   background: var(--overlay);
-  animation: fade-in 0.15s ease;
 }
 .modal {
   position: fixed;
@@ -1290,14 +1297,13 @@
   width: min(480px, calc((100vw / var(--ui-zoom, 1)) - 40px));
   height: fit-content;
   max-height: calc((100vh / var(--ui-zoom, 1)) - 50px);
-  background: var(--surface);
+  background: var(--surface-elevated);
   color: var(--ink);
   border-radius: 12px;
-  box-shadow: var(--shadow);
+  box-shadow: var(--inner-highlight), var(--shadow-lg);
   display: flex;
   flex-direction: column;
   outline: none;
-  animation: modal-in 0.18s ease;
 }
 .modal-wide {
   width: min(800px, calc((100vw / var(--ui-zoom, 1)) - 44px));
@@ -1346,22 +1352,21 @@
 }
 .toast {
   position: fixed;
-  bottom: 43px;
-  left: calc(50% + 80px);
-  transform: translateX(-50%);
+  top: 62px;
+  left: calc(50% + 106px);
+  translate: -50% 0;
   display: flex;
   align-items: center;
   gap: 10px;
   z-index: 80;
-  max-width: min(650px, calc((100vw / var(--ui-zoom, 1)) - 60px));
-  background: var(--surface);
+  max-width: min(650px, calc((100vw / var(--ui-zoom, 1)) - 240px));
+  background: var(--surface-elevated);
   border: 1px solid var(--border);
-  box-shadow: 0 7px 28px #0002;
+  box-shadow: var(--inner-highlight), var(--shadow-md);
   padding: 11px 12px 11px 17px;
   border-radius: 9px;
   font-size: 13px;
   line-height: 1.8;
-  animation: fade-in 0.15s ease;
 }
 .toast > span {
   overflow-wrap: anywhere;
@@ -1378,15 +1383,16 @@
 .notice-panel {
   position: fixed;
   right: 14px;
-  top: 47px;
+  top: 54px;
+  transform-origin: top right;
   width: min(370px, calc((100vw / var(--ui-zoom, 1)) - 30px));
   max-height: calc((100vh / var(--ui-zoom, 1)) - 90px);
   display: flex;
   flex-direction: column;
-  background: var(--surface);
+  background: var(--surface-elevated);
   border: 1px solid var(--border);
   border-radius: 10px;
-  box-shadow: var(--shadow);
+  box-shadow: var(--inner-highlight), var(--shadow-lg);
   z-index: 30;
   padding: 17px;
 }
@@ -1450,24 +1456,6 @@
   line-height: 1.7;
   padding: 10px;
   background: var(--surface-muted);
-}
-@keyframes fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-@keyframes modal-in {
-  from {
-    opacity: 0;
-    transform: translateY(5px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 @container shell (max-width: 1120px) {
   .titlebar {

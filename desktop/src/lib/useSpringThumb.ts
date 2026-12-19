@@ -1,10 +1,11 @@
-// 弹簧参数与逐帧积分改编自 yetone/magpie navTopGo/navTopStep（MIT，Copyright (c) 2026 yetone）；
+// 逐帧积分改编自 yetone/magpie navTopGo/navTopStep（MIT，Copyright (c) 2026 yetone）；
 // 「选中底色在标签间滑动」的交互参考 cult-ui direction-aware-tabs / halo-segmented（MIT）。
 // 固定来源及许可见 THIRD_PARTY_NOTICES.md。
 import { useLayoutEffect, useRef, useState } from "react";
+import { SPRING_SNAPPY } from "./motion";
 
-const response = 0.42,
-  damping = 0.84;
+const k = SPRING_SNAPPY.stiffness / SPRING_SNAPPY.mass;
+const c = SPRING_SNAPPY.damping / SPRING_SNAPPY.mass;
 
 type Axis = "x" | "y";
 
@@ -118,8 +119,6 @@ export function useSpringThumb<R extends HTMLElement = HTMLDivElement>(
       const dt = Math.min(1 / 30, Math.max(0, (now - s.at) / 1000));
       s.at = now;
       const [pos, size] = measure(row, axis);
-      const k = ((2 * Math.PI) / response) ** 2,
-        c = (4 * Math.PI * damping) / response;
       for (let i = 0, d = dt / 4; i < 4; i++) {
         s.vp += (k * (pos - s.pos) - c * s.vp) * d;
         s.pos += s.vp * d;
