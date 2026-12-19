@@ -30,6 +30,9 @@ pub enum Request {
         query: String,
         page: u32,
     },
+    OwnerAvatar {
+        owner: String,
+    },
     SoftwareProjects,
     WatchlistExport,
     WatchlistExportFile,
@@ -490,6 +493,19 @@ pub async fn dispatch(
     let manager = &service.manager;
     let catalog = &service.catalog;
     let result: githubsp_lib::error::Result<Snapshot> = match request {
+        Request::OwnerAvatar { owner } => {
+            let network = service
+                .state
+                .borrow()
+                .as_ref()
+                .map(|s| s.settings.network.clone());
+            drop(_gate);
+            let data_url = match network {
+                Some(settings) => service.avatars.get(&owner, &settings).await,
+                None => None,
+            };
+            return Ok(json!({"dataUrl": data_url}));
+        }
         Request::Bootstrap => {
             if let Some(error) = service.agent_error.get() {
                 use tauri::Emitter;

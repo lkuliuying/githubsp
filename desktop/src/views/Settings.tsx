@@ -1,3 +1,4 @@
+import { Select } from "@/components/ui/select";
 import appIcon from "@/assets/app-icon.svg";
 import { PageHeader, usePageActiveRef } from "@/components/PageActivity";
 import {
@@ -638,16 +639,13 @@ export const Settings = memo(function Settings() {
                     htmlFor="theme-mode"
                     keywords="主题 深色 暗色 夜间 浅色 外观 跟随系统"
                   >
-                    <select
+                    <Select
                       disabled={!connected}
                       id="theme-mode"
                       value={appearance.mode}
-                      onChange={(event) => setThemeMode(event.target.value as ThemeMode)}
-                    >
-                      <option value="light">浅色</option>
-                      <option value="dark">深色</option>
-                      <option value="system">跟随系统</option>
-                    </select>
+                      onValueChange={(next) => setThemeMode(next as ThemeMode)}
+                      options={[{ value: "light", label: "浅色" }, { value: "dark", label: "深色" }, { value: "system", label: "跟随系统" }]}
+                    />
                   </Preference>
                   <Preference
                     title="主题色"
@@ -678,18 +676,13 @@ export const Settings = memo(function Settings() {
                     htmlFor="ui-zoom"
                     keywords="字体 字号 大小 缩放 放大 看不清"
                   >
-                    <select
+                    <Select
                       disabled={!connected}
                       id="ui-zoom"
-                      value={zoom}
-                      onChange={(event) => setZoom(Number(event.target.value))}
-                    >
-                      {ZOOM_LEVELS.map((level) => (
-                        <option key={level} value={level}>
-                          {level}%{level === 100 ? "（默认）" : ""}
-                        </option>
-                      ))}
-                    </select>
+                      value={String(zoom)}
+                      onValueChange={(next) => setZoom(Number(next))}
+                      options={ZOOM_LEVELS.map((level) => ({ value: String(level), label: level + "%" + (level === 100 ? "（默认）" : "") }))}
+                    />
                   </Preference>
                   <SettingToggle
                     disabled={!connected}
@@ -734,24 +727,15 @@ export const Settings = memo(function Settings() {
                     htmlFor="connections"
                     keywords="分段 多线程 加速 连接"
                   >
-                    <select
+                    <Select
                       id="connections"
-                      value={draft.connections ?? 4}
+                      value={String(draft.connections ?? 4)}
                       disabled={busy || !connected}
-                      onChange={(event) =>
-                        field("connections", Number(event.target.value))
+                      onValueChange={(next) =>
+                        field("connections", Number(next))
                       }
-                    >
-                      {[1, 2, 3, 4, 5, 6, 7, 8].map((count) => (
-                        <option key={count} value={count}>
-                          {count === 1
-                            ? "1（不分段）"
-                            : count === 4
-                              ? "4（推荐）"
-                              : count}
-                        </option>
-                      ))}
-                    </select>
+                      options={[1, 2, 3, 4, 5, 6, 7, 8].map((count) => ({ value: String(count), label: count === 1 ? "1（不分段）" : count === 4 ? "4（推荐）" : String(count) }))}
+                    />
                   </Preference>
                   <Preference
                     title="同时下载任务数"
@@ -759,20 +743,15 @@ export const Settings = memo(function Settings() {
                     htmlFor="max-concurrent-downloads"
                     keywords="并发 同时下载 队列 任务数"
                   >
-                    <select
+                    <Select
                       id="max-concurrent-downloads"
-                      value={draft.maxConcurrentDownloads ?? 1}
+                      value={String(draft.maxConcurrentDownloads ?? 1)}
                       disabled={busy || !connected}
-                      onChange={(e) =>
-                        field("maxConcurrentDownloads", Number(e.target.value))
+                      onValueChange={(next) =>
+                        field("maxConcurrentDownloads", Number(next))
                       }
-                    >
-                      {[1, 2, 3].map((count) => (
-                        <option key={count} value={count}>
-                          {count === 1 ? "1（串行，默认）" : `${count} 个任务`}
-                        </option>
-                      ))}
-                    </select>
+                      options={[1, 2, 3].map((count) => ({ value: String(count), label: count === 1 ? "1（串行，默认）" : count + " 个任务" }))}
+                    />
                   </Preference>
                 </SettingsGroup>
                 <SettingsGroup title="附件选择">
@@ -797,24 +776,21 @@ export const Settings = memo(function Settings() {
                     htmlFor="proxy-mode"
                     keywords="网络 代理 直连 系统 HTTP HTTPS SOCKS5"
                   >
-                    <select
+                    <Select
                       id="proxy-mode"
                       value={draft.network?.proxyMode ?? "direct"}
                       disabled={busy || !connected}
-                      onChange={(event) =>
+                      onValueChange={(next) =>
                         edit("network", {
                           proxyUrl: "",
                           mirrors: [],
                           ...draft.network,
-                          proxyMode: event.target.value as
+                          proxyMode: next as
                             "direct" | "system" | "custom",
                         })
                       }
-                    >
-                      <option value="direct">不使用代理</option>
-                      <option value="system">跟随系统代理</option>
-                      <option value="custom">自定义 HTTP / HTTPS / SOCKS5 代理</option>
-                    </select>
+                      options={[{ value: "direct", label: "不使用代理" }, { value: "system", label: "跟随系统代理" }, { value: "custom", label: "自定义 HTTP / HTTPS / SOCKS5 代理" }]}
+                    />
                   </Preference>
                   {draft.network?.proxyMode === "custom" && (
                     <Preference
@@ -955,25 +931,15 @@ export const Settings = memo(function Settings() {
                     description="GitHubSP 运行期间按下面的间隔检查。"
                   />
                   <Preference title="检查间隔" htmlFor="check-interval">
-                    <select
+                    <Select
                       disabled={!connected}
                       id="check-interval"
-                      value={draft.watchIntervalMs}
-                      onChange={(e) =>
-                        field("watchIntervalMs", Number(e.target.value))
+                      value={String(draft.watchIntervalMs)}
+                      onValueChange={(next) =>
+                        field("watchIntervalMs", Number(next))
                       }
-                    >
-                      {[
-                        [900000, "15 分钟"],
-                        [3600000, "1 小时"],
-                        [21600000, "6 小时"],
-                        [86400000, "24 小时"],
-                      ].map(([value, label]) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
+                      options={[{ value: "900000", label: "15 分钟" }, { value: "3600000", label: "1 小时" }, { value: "21600000", label: "6 小时" }, { value: "86400000", label: "24 小时" }]}
+                    />
                   </Preference>
                   <SettingToggle
                     disabled={!connected}
@@ -997,18 +963,15 @@ export const Settings = memo(function Settings() {
                     description="符合规则的附件会自动加入下载队列。"
                   />
                   <Preference title="自动下载附件" htmlFor="asset-mode">
-                    <select
+                    <Select
                       disabled={!connected}
                       id="asset-mode"
-                      value={draft.watchAssetMode}
-                      onChange={(e) =>
-                        field("watchAssetMode", Number(e.target.value))
+                      value={String(draft.watchAssetMode)}
+                      onValueChange={(next) =>
+                        field("watchAssetMode", Number(next))
                       }
-                    >
-                      <option value={0}>优先安装包</option>
-                      <option value={1}>全部附件</option>
-                      <option value={2}>不下载附件</option>
-                    </select>
+                      options={[{ value: "0", label: "优先安装包" }, { value: "1", label: "全部附件" }, { value: "2", label: "不下载附件" }]}
+                    />
                   </Preference>
                   <Preference
                     title="附件名匹配规则"

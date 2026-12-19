@@ -1,3 +1,4 @@
+import { Select } from "@/components/ui/select";
 import { PageHeader, usePageActive, usePageActiveRef } from "@/components/PageActivity";
 import { AssetPreferenceFields } from "@/components/AssetPreferenceFields";
 import { AnimatePresence, motion } from "motion/react";
@@ -450,22 +451,14 @@ export const NewDownload = memo(function NewDownload() {
                   <label className="sr-only" htmlFor="release-version">
                     发布版本
                   </label>
-                  <select
+                  <Select
                     id="release-version"
-                    value={releaseId ?? ""}
+                    value={String(releaseId ?? "")}
                     disabled={busy || !catalog.releases.length}
-                    onChange={(event) => setRelease(Number(event.target.value))}
-                  >
-                    {!catalog.releases.length && (
-                      <option value="">暂无发布版本</option>
-                    )}
-                    {catalog.releases.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.tag}
-                        {item.prerelease ? " · 预发布" : ""}
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={(next) => setRelease(Number(next))}
+                    placeholder="暂无发布版本"
+                    options={catalog.releases.map((item) => ({ value: String(item.id), label: item.tag + (item.prerelease ? " · 预发布" : "") }))}
+                  />
                   {catalog.hasMore && (
                     <Button
                       size="sm"
@@ -530,17 +523,12 @@ export const NewDownload = memo(function NewDownload() {
                       {pattern && <p className="form-note">同时匹配名称规则：{pattern}</p>}
                     </div>
                     <div className="asset-toolbar">
-                      <select
+                      <Select
                         aria-label="附件平台筛选"
                         value={filter}
-                        onChange={(e) => setFilter(e.target.value)}
-                      >
-                        <option value="all">全部平台</option>
-                        <option value="windows">Windows</option>
-                        <option value="macos">macOS</option>
-                        <option value="linux">Linux</option>
-                        <option value="other">其他附件</option>
-                      </select>
+                        onValueChange={(next) => setFilter(next)}
+                        options={[{ value: "all", label: "全部平台" }, { value: "windows", label: "Windows" }, { value: "macos", label: "macOS" }, { value: "linux", label: "Linux" }, { value: "other", label: "其他附件" }]}
+                      />
                       <Button
                         size="sm"
                         variant="ghost"
@@ -686,22 +674,16 @@ export const NewDownload = memo(function NewDownload() {
             <label className="field-label" htmlFor="download-route">
               下载线路
             </label>
-            <select
+            <Select
               id="download-route"
               disabled={busy}
               value={route}
-              onChange={(e) => {
-                setRoute(e.target.value);
-                draft.route = e.target.value;
+              onValueChange={(next) => {
+                setRoute(next);
+                draft.route = next;
               }}
-            >
-              <option value="">自动选择最快线路</option>
-              {routeOptions(snapshot).map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.name}
-                </option>
-              ))}
-            </select>
+              options={[{ value: "", label: "自动选择最快线路" }, ...routeOptions(snapshot).map(({ id, name }) => ({ value: id, label: name }))]}
+            />
           </div>
         </div>
         <div className="download-submit">

@@ -1,3 +1,4 @@
+import { Select } from "@/components/ui/select";
 import { PageHeader, usePageActive } from "@/components/PageActivity";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { EASE_TIGHT, useMotionDisabled, useOverlayMotion, POPOVER_VARIANTS } from "@/lib/motion";
@@ -1129,12 +1130,12 @@ function InspectorBody({
           <>
             <dt>下载线路</dt>
             <dd>
-              <select
+              <Select
                 aria-label="任务下载线路"
                 value={selected.preferredRoute || ""}
                 disabled={busy}
-                onChange={(e) => {
-                  const route = e.target.value || null;
+                onValueChange={(next) => {
+                  const route = next || null;
                   run(async () => {
                     const restart = selected.downloaded > 0;
                     if (
@@ -1149,14 +1150,8 @@ function InspectorBody({
                     await request("route", { id: selected.id, route, restart });
                   });
                 }}
-              >
-                <option value="">自动选择</option>
-                {routeOptions({ diagnostics: diagnostics ?? [] }).map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.name}
-                  </option>
-                ))}
-              </select>
+                options={[{ value: "", label: "自动选择" }, ...routeOptions({ diagnostics: diagnostics ?? [] }).map(({ id, name }) => ({ value: id, label: name }))]}
+              />
             </dd>
           </>
         )}

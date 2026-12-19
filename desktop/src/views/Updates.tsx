@@ -1,3 +1,4 @@
+import { Select } from "@/components/ui/select";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Empty, useJob } from "@/components/common";
@@ -140,19 +141,15 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
           }}
         />
         {groups.length > 0 && (
-          <select
+          <Select size="sm"
             aria-label="按分组筛选更新动态"
             value={group}
-            onChange={(event) => {
-              setGroup(event.target.value);
+            onValueChange={(next) => {
+              setGroup(next);
               setCurrent(1);
             }}
-          >
-            <option value="">全部分组</option>
-            {groups.map((value) => (
-              <option key={value}>{value}</option>
-            ))}
-          </select>
+            options={[{ value: "", label: "全部分组" }, ...groups.map((value) => ({ value, label: value }))]}
+          />
         )}
         <Button
           size="sm"
@@ -183,18 +180,15 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
                 disabled={reading || busy || !connected}
                 onClick={() => void detail(event.id)}
               >
-                <strong>
-                  {!event.seenAt && !event.skipped && (
-                    <i className="unread-dot" aria-label="未读" />
-                  )}
-                  {event.repository}
-                </strong>
-                <span>
-                  {event.release.tag}
-                  {event.prerelease ? " · 预发布" : ""}
-                </span>
-                <small>
-                  {date(event.release.publishedAt ?? event.discoveredAt)}
+                {!event.seenAt && !event.skipped && (
+                  <i className="unread-dot" aria-label="未读" />
+                )}
+                <strong>{event.repository.split("/").at(-1)}</strong>
+                <span className="version-pill">{event.release.tag}</span>
+                {event.prerelease && <small>预发布</small>}
+                <small className="update-meta">
+                  <span>{event.repository}</span>
+                  <time>{date(event.release.publishedAt ?? event.discoveredAt)}</time>
                 </small>
               </button>
               <div className="update-state">

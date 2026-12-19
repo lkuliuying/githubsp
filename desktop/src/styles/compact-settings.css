@@ -159,15 +159,6 @@
   background: var(--surface-muted);
   border-bottom: 1px solid var(--border);
 }
-.sw-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-}
-.sw-icon svg {
-  width: 16px;
-  height: 16px;
-}
 .sw-main {
   display: flex;
   align-items: baseline;
@@ -309,8 +300,14 @@
 }
 @container workbench (max-width: 700px) {
   .sw-row {
-    grid-template-columns: 30px minmax(0, 1fr) minmax(0, 160px);
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    row-gap: 6px;
   }
+  .sw-main { flex-direction: column; gap: 2px; }
+  .sw-owner, .sw-name { max-width: 100%; }
+  .sw-owner { font-size: 12px; }
+  .sw-owner .sw-label { overflow: hidden; text-overflow: ellipsis; }
+  .sw-actions > .button { max-width: 110px; }
   .sw-versions {
     grid-column: 2 / -1;
     grid-row: 2;
@@ -331,7 +328,7 @@
   gap: 6px;
   color: var(--muted);
 }
-.pager-size select {
+.pager-size .select-trigger {
   height: 28px;
   font-size: 13px;
   padding: 0 6px;
@@ -456,7 +453,7 @@
   font-size: 14px;
 }
 .settings-row-control > .input,
-.settings-row-control > select,
+.settings-row-control > .select-trigger,
 .settings-row-control > .button {
   height: 38px;
   font-size: 14px;
@@ -464,7 +461,7 @@
 .settings-row-control > .input {
   width: 240px;
 }
-.settings-row-control > select {
+.settings-row-control > .select-trigger {
   min-width: 200px;
 }
 .settings-row-control > #speed-limit {
@@ -531,7 +528,7 @@
     height: 34px;
     font-size: 14px;
   }
-  .settings-row-control > select {
+  .settings-row-control > .select-trigger {
     min-width: 150px;
   }
 }

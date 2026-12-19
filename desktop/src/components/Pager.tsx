@@ -1,3 +1,4 @@
+import { Select } from "@/components/ui/select";
 import { useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "./ui/button";
@@ -59,21 +60,16 @@ export function Pager({
       {total > SIZES[0] && (
         <label className="pager-size">
           每页
-          <select
+          <Select size="sm"
             disabled={disabled}
             aria-label="每页显示条数"
-            value={pageSize}
-            onChange={(event) => {
-              onPageSize(Number(event.target.value));
+            value={String(pageSize)}
+            onValueChange={(next) => {
+              onPageSize(Number(next));
               onPage(1);
             }}
-          >
-            {SIZES.map((size) => (
-              <option key={size} value={size}>
-                {size}
-              </option>
-            ))}
-          </select>
+            options={SIZES.map((size) => ({ value: String(size), label: String(size) }))}
+          />
           {unit}
         </label>
       )}

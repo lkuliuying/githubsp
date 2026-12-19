@@ -1,3 +1,4 @@
+import { Select } from "@/components/ui/select";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeftRight } from "lucide-react";
 import { request, notify } from "@/lib/api";
@@ -39,7 +40,9 @@ export function WatchlistTransfer() {
       <label className="field-label" htmlFor="watchlist-json">关注清单 JSON</label><textarea id="watchlist-json" className="watchlist-json" rows={10} value={text} readOnly={mode === "export"} disabled={busy} onChange={event => { setText(event.target.value); setPreview(null); }} />
       {mode === "import" && <>
         <label className="field-label" htmlFor="watchlist-directory">本机下载根目录</label><div className="watchlist-directory"><Input id="watchlist-directory" disabled={busy} value={directory} onChange={event => { setDirectory(event.target.value); setPreview(null); }} /><Button disabled={busy} onClick={() => run(async () => { const value = await request<string | null>("chooseDirectory", { initial: directory || null }); if (value && active.current) { setDirectory(value); setPreview(null); } })}>选择目录</Button></div>
-        <label className="field-label" htmlFor="watchlist-policy">重复与冲突处理</label><select id="watchlist-policy" value={policy} disabled={busy} onChange={event => { setPolicy(event.target.value); setPreview(null); }}><option value="keep">合并并保留已有项目</option><option value="replace">覆盖已有规则与标签</option></select>
+        <label className="field-label" htmlFor="watchlist-policy">重复与冲突处理</label><Select id="watchlist-policy" value={policy} disabled={busy} onValueChange={(next) => { setPolicy(next); setPreview(null); }}
+        options={[{ value: "keep", label: "合并并保留已有项目" }, { value: "replace", label: "覆盖已有规则与标签" }]}
+      />
         <p className="update-intro">新增和覆盖的项目会下载到上面选的文件夹，保留的项目不变。新关注的项目从下一个版本开始提醒。</p>
         {preview && <div className="watchlist-preview" ref={previewRef} aria-label="关注清单导入预览"><strong>将变更 {changed} 个项目 · {preview.directory}</strong>{preview.items.map(item => <div key={item.repository}><span>{item.repository}</span><small>{{new:"新增",duplicate:"重复",conflict:"冲突"}[item.state] ?? item.state} · {{add:"添加",keep:"保留现有",replace:"覆盖"}[item.action] ?? item.action} · 自动下载{item.autoDownload ? "开启" : "关闭"}</small></div>)}</div>}
       </>}

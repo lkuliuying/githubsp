@@ -1,4 +1,7 @@
-import { AnimatePresence } from "motion/react";
+import { SoftwareAvatar } from "@/components/SoftwareAvatar";
+import { Select } from "@/components/ui/select";
+import { AnimatePresence, motion, useIsPresent } from "motion/react";
+import { EASE_TIGHT, useMotionDisabled } from "@/lib/motion";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDownToLine,
@@ -243,24 +246,26 @@ export const MySoftware = memo(function MySoftware() {
         <Button
           size={wide ? "default" : "sm"}
           variant="default"
+          aria-label={`更新 ${project.repository} 到 ${tag}`}
           className={className}
           disabled={busy || !connected}
           onClick={() => download(project)}
         >
           <ArrowDownToLine size={14} />
-          <span>更新到 {tag}</span>
+          <span>{wide ? `更新到 ${tag}` : "更新"}</span>
         </Button>
       );
     if (project.state === "fresh")
       return (
         <Button
           size={wide ? "default" : "sm"}
+          aria-label={`下载 ${project.repository} ${tag}`}
           className={className}
           disabled={busy || !connected}
           onClick={() => download(project)}
         >
           <ArrowDownToLine size={14} />
-          <span>下载 {tag}</span>
+          <span>{wide ? `下载 ${tag}` : "下载"}</span>
         </Button>
       );
     if (project.state === "unwatched")
@@ -416,6 +421,9 @@ export const MySoftware = memo(function MySoftware() {
       <div className="page-main">
       {snapshot?.checking.active && (
         <div className="checking-banner">
+          <div className="check-progress" aria-hidden="true">
+            <i style={{ transform: `scaleX(${Math.min(1, snapshot.checking.done / Math.max(1, snapshot.checking.total))})` }} />
+          </div>
           <RefreshCw size={16} className="spin" />
           <span>
             正在检查 {snapshot.checking.current} · {snapshot.checking.done}/
@@ -515,19 +523,15 @@ export const MySoftware = memo(function MySoftware() {
               </div>
               <div className="sw-search">
                 {groups.length > 0 && (
-                  <select
+                  <Select size="sm"
                     aria-label="按分组筛选"
                     value={group}
-                    onChange={(event) => {
-                      setGroup(event.target.value);
+                    onValueChange={(next) => {
+                      setGroup(next);
                       setPage(1);
                     }}
-                  >
-                    <option value="">全部分组</option>
-                    {groups.map((value) => (
-                      <option key={value}>{value}</option>
-                    ))}
-                  </select>
+                    options={[{ value: "", label: "全部分组" }, ...groups.map((value) => ({ value, label: value }))]}
+                  />
                 )}
                 <label className="search-box">
                   <Search size={15} />
@@ -595,9 +599,7 @@ export const MySoftware = memo(function MySoftware() {
                       key={project.key}
                       className={`sw-row ${selected?.key === project.key ? "is-selected" : ""}`}
                     >
-                      <div className={`sw-icon sw-icon-${project.state}`}>
-                        <Package size={18} strokeWidth={1.6} />
-                      </div>
+                      <SoftwareAvatar repository={project.repository} update={project.state === "update"} />
                       <div className="sw-main">
                         <div className="sw-name">
                           <button
@@ -647,7 +649,7 @@ export const MySoftware = memo(function MySoftware() {
                         />
                         <div>
                           <small>最新</small>
-                          <strong className={latest ? "" : "muted"}>
+                          <strong title={latest?.tag} className={project.state === "update" ? "version-pill" : latest ? "" : "muted"}>
                             {latest?.tag ??
                               (project.favorite
                                 ? project.favorite.error
@@ -789,16 +791,7 @@ function formatInterval(ms: number) {
   return ms < 3_600_000 ? `${ms / 60_000} 分钟` : `${ms / 3_600_000} 小时`;
 }
 
-function SoftwareInspector({
-  project,
-  busy,
-  primary,
-  onClose,
-  onOpenFolder,
-  onEdit,
-  onUnwatch,
-  onRun,
-}: {
+type SoftwareInspectorProps = {
   project: SoftwareProject;
   busy: boolean;
   primary: ReactNode;
@@ -807,18 +800,69 @@ function SoftwareInspector({
   onEdit(): void;
   onUnwatch(): void;
   onRun(fn: () => Promise<unknown>): Promise<void>;
-}) {
+};
+
+function SoftwareInspector({ onClose, ...body }: SoftwareInspectorProps) {
+  const { project } = body;
+  const close = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    close.current?.focus({ preventScroll: true });
+  }, [project.key]);
+  return (
+    <aside
+      className="inspector sw-inspector"
+      aria-label="软件详情"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+    >
+      <div className="inspector-title">
+        软件详情
+        <span
+          className={`status ${project.state === "update" ? "status-downloading" : project.state === "current" ? "status-completed" : ""}`}
+        >
+          {stateLabels[project.state]}
+        </span>
+        <Button
+          ref={close}
+          size="icon"
+          variant="ghost"
+          aria-label="收起软件详情"
+          onClick={onClose}
+        >
+          <X size={17} />
+        </Button>
+      </div>
+      <div style={{ display: "grid" }}>
+        <AnimatePresence initial={false}>
+          <SoftwareInspectorBody key={project.key} {...body} />
+        </AnimatePresence>
+      </div>
+    </aside>
+  );
+}
+
+function SoftwareInspectorBody({
+  project,
+  busy,
+  primary,
+  onOpenFolder,
+  onEdit,
+  onUnwatch,
+  onRun,
+}: Omit<SoftwareInspectorProps, "onClose">) {
+  const present = useIsPresent();
+  const reduced = useMotionDisabled();
   const watchAutoDownload = useWorkspaceSelector(
     (workspace) => workspace.snapshot?.settings.watchAutoDownload ?? false,
   );
-  const close = useRef<HTMLButtonElement>(null);
   const [events, setEvents] = useState<UpdateEvent[] | null>(null);
   const [notes, setNotes] = useState<string | null>(null);
   const { favorite, entry, local } = project;
   const latest = favorite?.latest;
-  useEffect(() => {
-    close.current?.focus({ preventScroll: true });
-  }, [project.key]);
   useEffect(() => {
     setEvents(null);
     setNotes(null);
@@ -854,35 +898,16 @@ function SoftwareInspector({
     rule?.autoDownloadOverride ??
     (watchAutoDownload || !!rule?.autoDownload);
   return (
-    <aside
-      className="inspector sw-inspector"
-      aria-label="软件详情"
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && !event.defaultPrevented) {
-          event.stopPropagation();
-          onClose();
-        }
-      }}
+    <motion.div
+      ref={node => { if (node) node.inert = !present; }}
+      style={{ gridArea: "1 / 1", minWidth: 0 }}
+      initial={reduced ? false : { opacity: 0, y: 4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: reduced ? 0 : 0.12, ease: EASE_TIGHT }}
     >
-      <div className="inspector-title">
-        软件详情
-        <span
-          className={`status ${project.state === "update" ? "status-downloading" : project.state === "current" ? "status-completed" : ""}`}
-        >
-          {stateLabels[project.state]}
-        </span>
-        <Button
-          ref={close}
-          size="icon"
-          variant="ghost"
-          aria-label="收起软件详情"
-          onClick={onClose}
-        >
-          <X size={17} />
-        </Button>
-      </div>
       <div className="inspector-file">
-        <h2>{project.repository}</h2>
+        <h2><SoftwareAvatar repository={project.repository} update={project.state === "update"} />{project.repository}</h2>
         {!!(entry?.group || entry?.tags?.length) && (
           <p>{[entry?.group, ...(entry?.tags ?? [])].filter(Boolean).join(" · ")}</p>
         )}
@@ -1016,7 +1041,7 @@ function SoftwareInspector({
           </Button>
         )}
       </div>
-    </aside>
+    </motion.div>
   );
 }
 

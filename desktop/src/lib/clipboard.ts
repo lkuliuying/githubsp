@@ -40,7 +40,8 @@ export function isEditableTarget(target: EventTarget | null) {
   if (target.isContentEditable) return true;
   if (
     target instanceof HTMLTextAreaElement ||
-    target instanceof HTMLSelectElement
+    target instanceof HTMLSelectElement ||
+    target.closest('[role="combobox"], [role="listbox"]')
   )
     return true;
   if (target instanceof HTMLInputElement)

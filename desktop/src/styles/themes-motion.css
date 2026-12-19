@@ -156,7 +156,7 @@ button,
 .accent-swatch,
 .quick-download,
 .input,
-select {
+.select-trigger {
   transition:
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out),

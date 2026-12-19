@@ -403,7 +403,7 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
-.details select {
+.details .select-trigger {
   width: 100%;
   font-size: 13px;
 }
@@ -600,7 +600,7 @@
 .catalog-version {
   flex-shrink: 0;
 }
-.catalog-version select {
+.catalog-version .select-trigger {
   max-width: 220px;
 }
 .catalog-loading {
@@ -723,7 +723,7 @@
   color: var(--muted);
   min-width: 0;
 }
-.asset-preferences select {
+.asset-preferences .select-trigger {
   width: 100%;
   height: 32px;
   font-size: 13px;
@@ -740,7 +740,7 @@
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-.asset-toolbar select {
+.asset-toolbar .select-trigger {
   height: 32px;
   font-size: 13px;
 }
@@ -894,7 +894,7 @@
   grid-template-columns: minmax(0, 1fr) 190px;
   gap: 16px;
 }
-.download-options select {
+.download-options .select-trigger {
   height: 36px;
   width: 100%;
   font-size: 14px;
@@ -985,20 +985,6 @@
   display: grid;
   place-items: center;
   color: var(--accent);
-}
-.route-speed {
-  display: block;
-  font-size: 26px;
-  letter-spacing: -1px;
-  font-weight: 500;
-  margin: 15px 0 10px;
-  color: var(--accent);
-}
-.route-speed > small {
-  font-size: 13px;
-  color: var(--muted);
-  margin-left: 3px;
-  letter-spacing: 0;
 }
 .toggle-row {
   display: flex;
@@ -1189,7 +1175,7 @@
   font-size: 13px;
 }
 .settings-row-control > .input,
-.settings-row-control > select {
+.settings-row-control > .select-trigger {
   height: 28px;
   font-size: 14px;
 }
@@ -1201,7 +1187,7 @@
   width: 100px;
   text-align: right;
 }
-.settings-row-control > select {
+.settings-row-control > .select-trigger {
   width: auto;
   min-width: 140px;
   max-width: 100%;
@@ -1557,9 +1543,6 @@
     grid-template-columns: minmax(0, 1fr) 145px;
     gap: 12px;
   }
-  .route-speed {
-    font-size: 21px;
-  }
 }
 @container shell (max-width: 960px) {
   .catalog-heading {
@@ -1576,9 +1559,6 @@
   }
   .asset-row > svg {
     display: none;
-  }
-  .route-speed {
-    font-size: 19px;
   }
   .page-header {
     gap: 10px;

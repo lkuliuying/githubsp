@@ -1,3 +1,4 @@
+import { SoftwareAvatar } from "@/components/SoftwareAvatar";
 // 宽屏时页面右侧常驻栏里的内容：下载队列的概览、我的软件的概览、新建下载的快捷入口。
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -6,7 +7,6 @@ import {
   File,
   FolderOpen,
   GitBranch,
-  History,
   Package,
   RefreshCw,
 } from "lucide-react";
@@ -128,6 +128,7 @@ function UpdatesCard({
           <ul className="rail-list">
             {updates.slice(0, limit).map((project) => (
               <li key={project.key}>
+                <SoftwareAvatar repository={project.repository} update />
                 <div className="rail-item-main">
                   {onSelect ? (
                     <button
@@ -422,6 +423,7 @@ export function SoftwareOverview({
                 const project = byKey.get(event.repository.toLowerCase());
                 return (
                   <li key={event.id}>
+                    <SoftwareAvatar repository={event.repository} update={project?.state === "update"} />
                     <div className="rail-item-main">
                       {project ? (
                         <button
@@ -494,9 +496,7 @@ export function NewDownloadRail({ visible }: { visible: boolean }) {
                   onClick={() => openRepository(favorite.repository)}
                   aria-label={`读取 ${favorite.repository} 的版本`}
                 >
-                  <span className="rail-icon">
-                    <Package size={15} />
-                  </span>
+                  <SoftwareAvatar repository={favorite.repository} />
                   <div className="rail-item-main">
                     <RepoName repository={favorite.repository} />
                     <span className="rail-meta">
@@ -522,9 +522,7 @@ export function NewDownloadRail({ visible }: { visible: boolean }) {
                   onClick={() => openRepository(item.repository)}
                   aria-label={`读取 ${item.repository} 的版本`}
                 >
-                  <span className="rail-icon">
-                    <History size={15} />
-                  </span>
+                  <SoftwareAvatar repository={item.repository} />
                   <div className="rail-item-main">
                     <RepoName repository={item.repository} />
                     <span className="rail-meta">{relativeDay(item.when)}下载</span>

@@ -137,6 +137,28 @@ impl SharedNetwork {
     }
 }
 
+pub(crate) fn configured_client(
+    settings: &crate::network_settings::NetworkSettings,
+    policy: reqwest::redirect::Policy,
+) -> Result<Client> {
+    use crate::network_settings::ProxyMode;
+    settings.validate()?;
+    let builder = Client::builder()
+        .user_agent(concat!("GitHubSP/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(policy)
+        .https_only(true);
+    let client = match settings.proxy_mode {
+        ProxyMode::Direct => builder.no_proxy(),
+        ProxyMode::System => builder,
+        ProxyMode::Custom => builder
+            .no_proxy()
+            .proxy(reqwest::Proxy::all(&settings.proxy_url)?),
+    }
+    .build()?;
+    Ok(client)
+}
+
 impl Network {
     pub fn production() -> Result<Self> {
         Self::production_with(&Default::default())
@@ -150,24 +172,11 @@ impl Network {
         settings: &crate::network_settings::NetworkSettings,
         github_token: Option<String>,
     ) -> Result<Self> {
-        use crate::network_settings::ProxyMode;
-        settings.validate()?;
         let mirrors = settings.mirror_routes();
-        let builder = Client::builder()
-            .user_agent(concat!("GitHubSP/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(10))
-            .redirect(redirect_policy_with(
-                mirrors.iter().map(|(_, host, _)| host.clone()).collect(),
-            ))
-            .https_only(true);
-        let client = match settings.proxy_mode {
-            ProxyMode::Direct => builder.no_proxy(),
-            ProxyMode::System => builder,
-            ProxyMode::Custom => builder
-                .no_proxy()
-                .proxy(reqwest::Proxy::all(&settings.proxy_url)?),
-        }
-        .build()?;
+        let client = configured_client(
+            settings,
+            redirect_policy_with(mirrors.iter().map(|(_, host, _)| host.clone()).collect()),
+        )?;
         let mut routes = vec![
             Route {
                 id: "github".into(),

@@ -1,3 +1,4 @@
+pub mod avatar;
 pub mod catalog;
 pub mod credentials;
 pub mod engine;

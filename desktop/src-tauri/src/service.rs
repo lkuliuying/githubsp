@@ -11,6 +11,7 @@ use std::{
 use tokio::sync::{watch, RwLock};
 
 pub struct Service {
+    pub avatars: githubsp_lib::avatar::Avatars,
     pub directory: PathBuf,
     pub locations: Option<githubsp_lib::relocation::Locations>,
     pub manager: Manager,
@@ -67,6 +68,7 @@ impl Service {
         let library = Library::new(catalog.clone(), manager.clone());
         let (agent_stop, _) = watch::channel(false);
         let service = Arc::new(Self {
+            avatars: githubsp_lib::avatar::Avatars::new(&directory),
             directory,
             locations,
             manager,
