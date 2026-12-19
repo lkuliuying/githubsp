@@ -11,6 +11,12 @@ use std::{
 use tokio::sync::{watch, RwLock};
 
 pub struct Service {
+    pub network: githubsp_lib::network::SharedNetwork,
+    pub store_catalog: githubsp_lib::store_catalog::StoreCatalog,
+    pub hardware: githubsp_lib::installer::HostHardware,
+    pub install_jobs: Arc<crate::install_jobs::InstallJobs>,
+    pub default_install_root: PathBuf,
+    install_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub avatars: githubsp_lib::avatar::Avatars,
     pub directory: PathBuf,
     pub locations: Option<githubsp_lib::relocation::Locations>,
@@ -48,7 +54,12 @@ impl Service {
                 .map_err(|e| e.to_string())?;
         let shared_network = githubsp_lib::network::SharedNetwork::new(network);
         let engine = Engine::production_shared(shared_network.clone());
-        let catalog = Catalog::new_shared(shared_network);
+        let catalog = Catalog::new_shared(shared_network.clone());
+        let default_install_root = if locations.is_none() {
+            directory.join("Apps")
+        } else {
+            crate::system_actions::default_install_root()?
+        };
         let (send, state) = watch::channel(None::<Arc<Snapshot>>);
         let publish = Arc::new(move |snapshot: Snapshot| {
             send.send_if_modified(|old| {
@@ -68,6 +79,12 @@ impl Service {
         let library = Library::new(catalog.clone(), manager.clone());
         let (agent_stop, _) = watch::channel(false);
         let service = Arc::new(Self {
+            network: shared_network,
+            store_catalog: githubsp_lib::store_catalog::StoreCatalog::new(&directory),
+            hardware: crate::hardware::detect_host_hardware(),
+            install_jobs: Arc::default(),
+            default_install_root,
+            install_task: Mutex::new(None),
             avatars: githubsp_lib::avatar::Avatars::new(&directory),
             directory,
             locations,
@@ -85,6 +102,10 @@ impl Service {
             agent_task: Mutex::new(None),
             agent_stop,
         });
+        *service
+            .install_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(crate::install_jobs::listen(&service));
         if settings.agent.enabled {
             match crate::agent::start(service.clone()) {
                 Ok(task) => {
@@ -105,6 +126,16 @@ impl Service {
         self.agent_stop.send_replace(true);
         self.catalog.stop();
         self.library.stop();
+        let installs = self
+            .install_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(task) = installs {
+            if let Err(error) = task.await {
+                crate::log::write("warn", &format!("安装监听退出异常：{error}"));
+            }
+        }
         let task = self
             .agent_task
             .lock()

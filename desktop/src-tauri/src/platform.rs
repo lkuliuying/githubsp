@@ -222,10 +222,13 @@ pub fn instance_id(directory: &std::path::Path) -> Result<String, String> {
 }
 
 fn data_directory_default() -> Result<PathBuf, String> {
+    known_folder(&FOLDERID_LocalAppData).map(|path| path.join("com.githubsp.desktop"))
+}
+
+pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Result<PathBuf, String> {
     let mut buffer = null_mut();
     // 系统目录通过 Known Folder API 取得，不依赖可能被重写的环境变量。
-    let result =
-        unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, null_mut(), &mut buffer) };
+    let result = unsafe { SHGetKnownFolderPath(id, 0, null_mut(), &mut buffer) };
     if result < 0 || buffer.is_null() {
         if !buffer.is_null() {
             unsafe {
@@ -245,7 +248,7 @@ fn data_directory_default() -> Result<PathBuf, String> {
         CoTaskMemFree(buffer.cast());
         path
     };
-    Ok(path.join("com.githubsp.desktop"))
+    Ok(path)
 }
 
 pub struct Instance {

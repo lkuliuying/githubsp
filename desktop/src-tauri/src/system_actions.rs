@@ -1,5 +1,5 @@
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     ptr::null_mut,
     sync::atomic::{AtomicU32, Ordering},
 };
@@ -135,8 +135,7 @@ impl Drop for Sta {
     }
 }
 
-fn shell_open(target: &std::ffi::OsStr, verb: &str) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
+fn init_com() -> Result<Option<Sta>, String> {
     use windows_sys::Win32::System::Com::{
         CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     };
@@ -147,11 +146,16 @@ fn shell_open(target: &std::ffi::OsStr, verb: &str) -> Result<(), String> {
             (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
         )
     };
-    let _sta = match hr {
-        0 | 1 => Some(Sta),
-        RPC_E_CHANGED_MODE => None,
-        _ => return Err(format!("无法初始化系统外壳，错误代码 {hr:#x}")),
-    };
+    match hr {
+        0 | 1 => Ok(Some(Sta)),
+        RPC_E_CHANGED_MODE => Ok(None),
+        _ => Err(format!("无法初始化系统外壳，错误代码 {hr:#x}")),
+    }
+}
+
+fn shell_open(target: &std::ffi::OsStr, verb: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    let _sta = init_com()?;
     let target: Vec<u16> = target.encode_wide().chain(Some(0)).collect();
     let open: Vec<u16> = verb.encode_utf16().chain(Some(0)).collect();
     let result = unsafe {
@@ -168,5 +172,164 @@ fn shell_open(target: &std::ffi::OsStr, verb: &str) -> Result<(), String> {
         Err(format!("无法打开目标，Windows 错误代码 {result}"))
     } else {
         Ok(())
+    }
+}
+
+pub fn default_install_root() -> Result<PathBuf, String> {
+    crate::platform::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData)
+        .map(|dir| dir.join("GitHubSP").join("Apps"))
+}
+
+pub fn user_desktop_dir() -> Option<PathBuf> {
+    crate::platform::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Desktop).ok()
+}
+
+pub fn user_start_menu_programs_dir() -> Option<PathBuf> {
+    crate::platform::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Programs).ok()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DESKTOP: tempfile::TempDir = tempfile::tempdir().unwrap();
+}
+
+fn checked_shortcut(path: &Path) -> Result<PathBuf, String> {
+    let invalid = "快捷方式必须是当前用户桌面或开始菜单中的 .lnk 文件";
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or(invalid)?;
+    githubsp_lib::source::validate_filename(name).map_err(|e| e.to_string())?;
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+    {
+        return Err(invalid.into());
+    }
+    let parent = dunce::canonicalize(path.parent().ok_or(invalid)?).map_err(|e| e.to_string())?;
+    #[cfg(test)]
+    if TEST_DESKTOP.with(|dir| dunce::canonicalize(dir.path()).is_ok_and(|d| d == parent)) {
+        return Ok(parent.join(name));
+    }
+    if ![user_desktop_dir(), user_start_menu_programs_dir()]
+        .into_iter()
+        .flatten()
+        .any(|d| dunce::canonicalize(d).is_ok_and(|d| d == parent))
+    {
+        return Err(invalid.into());
+    }
+    Ok(parent.join(name))
+}
+
+pub fn create_shortcut(
+    target_exe: &Path,
+    shortcut_path: &Path,
+    working_dir: &Path,
+    description: &str,
+) -> Result<(), String> {
+    use windows::{
+        core::{Interface, HSTRING},
+        Win32::{
+            System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER},
+            UI::Shell::{IShellLinkW, ShellLink},
+        },
+    };
+    let path = checked_shortcut(shortcut_path)?;
+    if !target_exe.is_file()
+        || !target_exe
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+        || !working_dir.is_dir()
+        || description.contains('\0')
+    {
+        return Err("快捷方式目标无效".into());
+    }
+    let _sta = init_com()?;
+    // 在同一目录保存后无覆盖发布，避免 Shell 直接改写已有文件或同名链接。
+    let temp = tempfile::Builder::new()
+        .suffix(".lnk")
+        .tempfile_in(path.parent().ok_or("快捷方式目录无效")?)
+        .map_err(|e| e.to_string())?
+        .into_temp_path();
+    let save = || -> windows::core::Result<()> {
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(&HSTRING::from(target_exe))?;
+            link.SetWorkingDirectory(&HSTRING::from(working_dir))?;
+            link.SetDescription(&HSTRING::from(description))?;
+            link.cast::<IPersistFile>()?
+                .Save(&HSTRING::from(temp.as_os_str()), true)
+        }
+    };
+    save().map_err(|e| format!("创建快捷方式失败：{e}"))?;
+    temp.persist_noclobber(path)
+        .map_err(|e| format!("保存快捷方式失败：{e}"))
+}
+
+pub fn remove_shortcuts(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .filter_map(|path| {
+            let result = checked_shortcut(path).and_then(|p| match std::fs::remove_file(p) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            });
+            result
+                .err()
+                .map(|e| format!("无法清理 {}：{e}", path.display()))
+        })
+        .collect()
+}
+
+pub fn launch_file(path: &Path) -> Result<(), String> {
+    let allowed = |p: &Path| {
+        p.extension().is_some_and(|ext| {
+            ["exe", "msi", "msix", "appinstaller"]
+                .iter()
+                .any(|s| ext.eq_ignore_ascii_case(s))
+        })
+    };
+    let target = dunce::canonicalize(path).map_err(|e| e.to_string())?;
+    if !target.is_file() || !allowed(path) || !allowed(&target) {
+        return Err("仅支持启动 EXE、MSI、MSIX 和 AppInstaller 文件".into());
+    }
+    shell_open(target.as_os_str(), "open")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn shell_link_is_native_and_cleanup_is_scoped() {
+        let dir = TEST_DESKTOP.with(|d| d.path().to_owned());
+        let target = std::env::current_exe().unwrap();
+        let link = dir.join("测试.lnk");
+        create_shortcut(&target, &link, &dir, "测试").unwrap();
+        let bytes = fs::read(&link).unwrap();
+        assert_eq!(&bytes[..8], &[76, 0, 0, 0, 1, 20, 2, 0]);
+        assert!(create_shortcut(&target, &link, &dir, "覆盖").is_err());
+        let other = tempfile::tempdir().unwrap();
+        let outside = other.path().join("outside.lnk");
+        let txt = dir.join("keep.txt");
+        fs::write(&outside, []).unwrap();
+        fs::write(&txt, []).unwrap();
+        assert_eq!(
+            remove_shortcuts(&[outside.clone(), txt.clone(), link.clone()]).len(),
+            2
+        );
+        assert!(!link.exists() && outside.exists() && txt.exists());
+    }
+
+    #[test]
+    fn refuses_missing_files_directories_and_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(launch_file(&dir.path().join("missing.exe")).is_err());
+        for name in ["a.bat", "a.ps1", "a.txt"] {
+            let file = dir.path().join(name);
+            fs::write(&file, []).unwrap();
+            assert!(launch_file(&file).is_err());
+        }
+        let folder = dir.path().join("folder.exe");
+        fs::create_dir(&folder).unwrap();
+        assert!(launch_file(&folder).is_err());
     }
 }

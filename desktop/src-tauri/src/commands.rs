@@ -1,10 +1,18 @@
-use crate::{log, platform, service::Service, system_actions};
+use crate::{
+    install_jobs::{self, InstallJobState, PendingInstall},
+    log, platform,
+    service::Service,
+    system_actions,
+};
 use githubsp_lib::{
     history::HistoryPage,
+    installer::{self, InstallMode, InstallPolicy, InstallResolution},
     intake,
     manager::Action,
     model::{Settings, Snapshot, TaskStatus, WatchRule},
-    paste, preflight, relocation, updates,
+    paste, preflight, relocation,
+    store_catalog::{self, StoreApp},
+    updates,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -21,6 +29,54 @@ use tauri::{AppHandle, Manager, State};
     rename_all_fields = "camelCase"
 )]
 pub enum Request {
+    StoreIndex {
+        #[serde(default)]
+        force_refresh: bool,
+    },
+    StoreAlternatives {
+        query: String,
+    },
+    StorePreviewInstall {
+        repository: String,
+        app_id: Option<String>,
+        mode: Option<InstallMode>,
+    },
+    StoreInstall {
+        repository: String,
+        app_id: Option<String>,
+        display_name: Option<String>,
+        mode: Option<InstallMode>,
+        create_desktop_shortcut: Option<bool>,
+        create_start_menu_shortcut: Option<bool>,
+        watch_repo: Option<bool>,
+        auto_launch_installer: Option<bool>,
+        route: Option<String>,
+    },
+    InstallCompletedTask {
+        task_id: String,
+        mode: Option<InstallMode>,
+        create_desktop_shortcut: Option<bool>,
+        create_start_menu_shortcut: Option<bool>,
+        auto_launch_installer: Option<bool>,
+    },
+    InstallJobs,
+    DismissInstallJob {
+        task_id: String,
+    },
+    InstalledApps,
+    LaunchInstalledApp {
+        app_id: String,
+    },
+    LaunchInstaller {
+        task_id: String,
+    },
+    OpenInstalledDir {
+        app_id: String,
+    },
+    UninstallInstalledApp {
+        app_id: String,
+    },
+    PickInstallDirectory,
     Bootstrap,
     SetWindowTheme {
         dark: bool,
@@ -413,6 +469,12 @@ pub async fn dispatch(
     request: Request,
 ) -> Result<Value, String> {
     let service = state.inner().clone();
+    let request = match request {
+        Request::PickInstallDirectory => Request::ChooseDirectory {
+            initial: Some(service.install_root()),
+        },
+        other => other,
+    };
     match request {
         Request::SetWindowTheme { dark } => {
             let theme = if dark {
@@ -539,6 +601,18 @@ pub async fn dispatch(
     let manager = &service.manager;
     let catalog = &service.catalog;
     let result: githubsp_lib::error::Result<Snapshot> = match request {
+        Request::StoreIndex { .. }
+        | Request::StoreAlternatives { .. }
+        | Request::StorePreviewInstall { .. }
+        | Request::StoreInstall { .. }
+        | Request::InstallCompletedTask { .. }
+        | Request::InstallJobs
+        | Request::DismissInstallJob { .. }
+        | Request::InstalledApps
+        | Request::LaunchInstalledApp { .. }
+        | Request::LaunchInstaller { .. }
+        | Request::OpenInstalledDir { .. }
+        | Request::UninstallInstalledApp { .. } => return store_command(&service, request).await,
         Request::OwnerAvatar { owner } => {
             let network = service
                 .state
@@ -567,6 +641,9 @@ pub async fn dispatch(
             let migration_allowed = location_state.as_ref().is_some_and(|s| s.pending.is_none());
             return Ok(json!({
                 "snapshot": snapshot,
+                "hardware": service.hardware,
+                "defaultInstallRoot": service.default_install_root,
+                "hasExistingUsage": snapshot.total_tasks > 0 || !snapshot.favorites.is_empty(),
                 "directory": service.directory,
                 "version": env!("CARGO_PKG_VERSION"),
                 "migrationAllowed": migration_allowed,
@@ -980,6 +1057,7 @@ pub async fn dispatch(
             return Ok(Value::Null);
         }
         Request::SetWindowTheme { .. }
+        | Request::PickInstallDirectory
         | Request::Exit
         | Request::Restart
         | Request::Migrate { .. }
@@ -990,9 +1068,481 @@ pub async fn dispatch(
     value(result.map_err(|e| e.to_string())?)
 }
 
+async fn installed_apps(service: &Service) -> Result<Vec<Value>, String> {
+    let apps = service
+        .manager
+        .installed_apps()
+        .await
+        .map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        apps.into_iter()
+            .map(|app| {
+                let mut row = value(&app)?;
+                row["installDirExists"] = json!(app.install_dir.is_some_and(|p| p.is_dir()));
+                row["executableExists"] = json!(app.executable_path.is_some_and(|p| p.is_file()));
+                row["installerExists"] = json!(app.installer_path.is_some_and(|p| p.is_file()));
+                Ok(row)
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+struct Plan {
+    repository: String,
+    app: Option<StoreApp>,
+    release: githubsp_lib::catalog::Release,
+    resolution: InstallResolution,
+}
+
+async fn plan(
+    service: &Service,
+    input: &str,
+    id: Option<String>,
+    mode: Option<InstallMode>,
+) -> Result<Plan, String> {
+    let repo = githubsp_lib::source::parse_resource(&paste::normalize_input(input))
+        .and_then(|r| r.repository())
+        .map_err(|e| e.to_string())?;
+    let index = service.store_catalog.load_cached_or_bundled().index;
+    let app = store_catalog::find_by_repository(&index, &repo).cloned();
+    if id.is_some_and(|id| id != install_jobs::app_id(app.as_ref(), &repo)) {
+        return Err("商店软件与仓库不匹配，请刷新目录".into());
+    }
+    let page = service
+        .catalog
+        .browse(&format!("https://github.com/{repo}"), 0, false)
+        .await;
+    let _ = service.manager.refresh_api_status(&service.catalog).await;
+    let page = page.map_err(|e| e.to_string())?;
+    let release = page
+        .releases
+        .into_iter()
+        .next()
+        .ok_or("仓库没有正式发布版")?;
+    let policy = app.as_ref().map(|a| a as &dyn InstallPolicy);
+    let mut resolution =
+        installer::resolve_install_asset(&release, policy, &service.hardware, mode)
+            .map_err(|e| e.to_string())?;
+    install_jobs::check_mode(
+        std::path::Path::new(&resolution.asset.name),
+        resolution.mode,
+    )?;
+    if app.is_none() && resolution.mode == InstallMode::Installer {
+        resolution.smart_screen_tip = true;
+    }
+    Ok(Plan {
+        repository: page.repository,
+        app,
+        release,
+        resolution,
+    })
+}
+
+async fn store_command(service: &Service, request: Request) -> Result<Value, String> {
+    match request {
+        Request::StoreIndex { force_refresh } => {
+            let catalog = &service.store_catalog;
+            let response = if force_refresh {
+                let url = service.store_settings().catalog_url;
+                let mut stop = service.agent_stop.subscribe();
+                if *stop.borrow() {
+                    return Err("服务正在退出".into());
+                }
+                tokio::select! {
+                    index = catalog.refresh(&service.network, &url, true) => index,
+                    _ = stop.changed() => return Err("服务正在退出".into()),
+                }
+            } else {
+                catalog.load_cached_or_bundled()
+            };
+            let mut result = value(response)?;
+            result["hardware"] = value(&service.hardware)?;
+            result["installedApps"] = value(installed_apps(service).await?)?;
+            result["installJobs"] = value(service.install_jobs.list())?;
+            Ok(result)
+        }
+        Request::StoreAlternatives { query } => {
+            let index = service.store_catalog.load_cached_or_bundled().index;
+            value(store_catalog::recommend_alternatives(&index, &query, 6))
+        }
+        Request::StorePreviewInstall {
+            repository,
+            app_id,
+            mode,
+        } => {
+            let Plan {
+                repository,
+                app,
+                release,
+                resolution,
+            } = plan(service, &repository, app_id, mode).await?;
+            let alternatives: Vec<_> = [
+                InstallMode::Installer,
+                InstallMode::PortableZip,
+                InstallMode::PortableExe,
+            ]
+            .into_iter()
+            .filter(|&m| m != resolution.mode)
+            .filter_map(|m| {
+                installer::resolve_install_asset(
+                    &release,
+                    app.as_ref().map(|a| a as &dyn InstallPolicy),
+                    &service.hardware,
+                    Some(m),
+                )
+                .ok()
+            })
+            .filter(|r| r.mode != resolution.mode && r.asset.url != resolution.asset.url)
+            .collect();
+            Ok(json!({
+                "repository":repository, "appId":install_jobs::app_id(app.as_ref(), &repository),
+                "versionTag":release.tag, "resolution":resolution, "alternatives":alternatives,
+                "smartScreenMessage": resolution.smart_screen_tip.then_some("Windows SmartScreen 可能会提示未知发布者。请核对来源、签名和校验结果，无法确认时请取消运行。"),
+            }))
+        }
+        Request::StoreInstall {
+            repository,
+            app_id,
+            display_name,
+            mode,
+            create_desktop_shortcut,
+            create_start_menu_shortcut,
+            watch_repo,
+            auto_launch_installer,
+            route,
+        } => {
+            let Plan {
+                repository,
+                app,
+                release,
+                mut resolution,
+            } = plan(service, &repository, app_id, mode).await?;
+            let asset = &mut resolution.asset;
+            if asset.sha256.is_none() {
+                asset.sha256 = githubsp_lib::catalog::resolve_companion_sha256(
+                    &service.network,
+                    &release,
+                    asset,
+                )
+                .await;
+            }
+            let last = service
+                .state
+                .borrow()
+                .as_ref()
+                .and_then(|s| s.last_directory.clone());
+            let directory = match last.map(PathBuf::from).filter(|p| p.is_dir()) {
+                Some(p) => p,
+                None => preflight::create_directory_async(service.directory.join("Downloads"))
+                    .await
+                    .map_err(|e| e.to_string())?,
+            };
+            let snapshot = service
+                .manager
+                .create_with(
+                    asset.url.clone(),
+                    directory.clone(),
+                    githubsp_lib::model::CreateOptions {
+                        size: Some(asset.size),
+                        asset_id: Some(asset.id),
+                        official_sha256: asset.sha256.clone(),
+                        preferred_route: route,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let task = snapshot
+                .tasks
+                .iter()
+                .rev()
+                .find(|t| {
+                    t.details.asset_id == Some(asset.id)
+                        && t.directory == directory
+                        && t.url == asset.url
+                        && !t.status.terminal()
+                })
+                .ok_or("未找到新建的下载任务")?;
+            let mut job = InstallJobState::new(
+                task,
+                app.as_ref(),
+                Some(resolution.mode),
+                PendingInstall {
+                    desktop: create_desktop_shortcut,
+                    start_menu: create_start_menu_shortcut,
+                    auto_launch: auto_launch_installer.unwrap_or(false),
+                    expected: asset.sha256.clone(),
+                    ..Default::default()
+                },
+            )?;
+            if let Some(name) = display_name.filter(|s| {
+                !s.trim().is_empty() && s.len() <= 400 && !s.chars().any(char::is_control)
+            }) {
+                job.display_name = name;
+            }
+            job.smart_screen_tip = resolution.smart_screen_tip;
+            service.install_jobs.publish(&job);
+            let warning = if watch_repo.unwrap_or(false) {
+                service
+                    .manager
+                    .add_favorite(format!("https://github.com/{repository}"))
+                    .await
+                    .err()
+                    .map(|e| e.to_string())
+            } else {
+                None
+            };
+            Ok(json!({"taskId":task.id,"job":job,"resolution":resolution,"watchError":warning}))
+        }
+        Request::InstallCompletedTask {
+            task_id,
+            mode,
+            create_desktop_shortcut,
+            create_start_menu_shortcut,
+            auto_launch_installer,
+        } => value(
+            service
+                .install_completed(
+                    task_id,
+                    mode,
+                    PendingInstall {
+                        desktop: create_desktop_shortcut,
+                        start_menu: create_start_menu_shortcut,
+                        auto_launch: auto_launch_installer.unwrap_or(false),
+                        ..Default::default()
+                    },
+                )
+                .await?,
+        ),
+        Request::InstallJobs => value(service.install_jobs.list()),
+        Request::DismissInstallJob { task_id } => value(service.install_jobs.dismiss(&task_id)?),
+        Request::InstalledApps => value(installed_apps(service).await?),
+        Request::LaunchInstalledApp { app_id } => {
+            value(service.open_installed(app_id, true).await?)
+        }
+        Request::LaunchInstaller { task_id } => value(service.launch_installer(task_id).await?),
+        Request::OpenInstalledDir { app_id } => value(service.open_installed(app_id, false).await?),
+        Request::UninstallInstalledApp { app_id } => {
+            Ok(json!({"warnings": service.uninstall(app_id).await?}))
+        }
+        _ => Err("无效的商店请求".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use githubsp_lib::{model::StoredTask, store::Store};
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    async fn call(service: &Service, request: Value) -> Result<Value, String> {
+        store_command(service, serde_json::from_value(request).unwrap()).await
+    }
+
+    #[tokio::test]
+    async fn store_commands_use_local_catalog_and_isolated_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = Service::start(tmp.path().into(), None).await.unwrap();
+        assert_eq!(service.install_root(), tmp.path().join("Apps"));
+        let index = call(&service, json!({"type":"storeIndex"})).await.unwrap();
+        assert_eq!(index["source"], "bundled");
+        assert!(index["index"]["apps"].as_array().unwrap().len() > 1);
+        assert_eq!(index["hardware"]["arch"], service.hardware.arch);
+        assert_eq!(index["installedApps"], json!([]));
+        assert_eq!(index["installJobs"], json!([]));
+        let choices = call(
+            &service,
+            json!({"type":"storeAlternatives", "query":"source/chatbot"}),
+        )
+        .await
+        .unwrap();
+        assert!(!choices.as_array().unwrap().is_empty());
+        for kind in ["storePreviewInstall", "storeInstall"] {
+            assert!(call(&service, json!({"type":kind, "repository":"example/app","appId":"wrong","mode":"portable_zip"})).await.unwrap_err().contains("不匹配"));
+        }
+        assert!(call(
+            &service,
+            json!({"type":"launchInstaller","taskId":"unknown"})
+        )
+        .await
+        .is_err());
+        assert!(service.manager.snapshot().await.unwrap().tasks.is_empty());
+        service.shutdown().await.unwrap();
+    }
+
+    const ID: &str = "77db2660-e337-4b26-b6a0-90b608d344ff";
+    // 仅有 app.exe（内容为 test）的无压缩 ZIP。
+    const ZIP: &[u8] = &[
+        80, 75, 3, 4, 20, 0, 0, 0, 0, 0, 0, 0, 33, 0, 12, 126, 127, 216, 4, 0, 0, 0, 4, 0, 0, 0, 7,
+        0, 0, 0, 97, 112, 112, 46, 101, 120, 101, 116, 101, 115, 116, 80, 75, 1, 2, 20, 0, 20, 0,
+        0, 0, 0, 0, 0, 0, 33, 0, 12, 126, 127, 216, 4, 0, 0, 0, 4, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 128, 1, 0, 0, 0, 0, 97, 112, 112, 46, 101, 120, 101, 80, 75, 5, 6, 0, 0, 0, 0,
+        1, 0, 1, 0, 53, 0, 0, 0, 41, 0, 0, 0, 0, 0,
+    ];
+
+    async fn fixture(
+        root: &std::path::Path,
+        filename: &str,
+        status: &str,
+        verification: &str,
+    ) -> Arc<Service> {
+        let path = root.join(filename);
+        fs::write(&path, ZIP).unwrap();
+        let task = serde_json::from_value(json!({
+            "id":ID,"url":format!("https://github.com/example/app/releases/download/v1/{filename}"),
+            "filename":filename,"directory":root,"status":status,"downloaded":ZIP.len(),
+            "total":ZIP.len(),"speed":0.0,"verification":verification,"finalPath":path,
+            "createdAt":1,"revision":1,"sha256":format!("{:x}",Sha256::digest(ZIP))
+        }))
+        .unwrap();
+        let mut store = Store::open(&root.join("tasks.sqlite3")).unwrap();
+        store
+            .insert(&StoredTask {
+                task,
+                checkpoint: None,
+            })
+            .unwrap();
+        store.close().unwrap();
+        Service::start(root.into(), None).await.unwrap()
+    }
+
+    fn install_request() -> Value {
+        json!({"type":"installCompletedTask","taskId":ID,"createDesktopShortcut":false,"createStartMenuShortcut":false})
+    }
+
+    #[tokio::test]
+    async fn completed_zip_verifies_reinstalls_persists_and_uninstalls() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let service = fixture(root, "app.zip", "completed", "verified").await;
+        let mut settings = service.manager.snapshot().await.unwrap().settings;
+        settings.store.install_root = Some(root.join("自定义"));
+        service.manager.settings(settings).await.unwrap();
+        let first = call(&service, install_request()).await.unwrap();
+        assert_eq!(first["stage"], "completed");
+        let first_dir = PathBuf::from(first["installDir"].as_str().unwrap());
+        assert!(first_dir.starts_with(dunce::canonicalize(root.join("自定义")).unwrap()));
+        assert_eq!(fs::read(first_dir.join("app.exe")).unwrap(), b"test");
+        let second = call(&service, install_request()).await.unwrap();
+        assert_ne!(second["installDir"], first["installDir"]);
+        assert_eq!(second["versionTag"], "v1");
+        assert_eq!(second["shortcuts"], json!([]));
+        let app_id = &first["appId"];
+        let exe = PathBuf::from(second["executablePath"].as_str().unwrap());
+        fs::write(root.join("app.zip"), vec![0; ZIP.len()]).unwrap();
+        assert!(call(&service, install_request())
+            .await
+            .unwrap_err()
+            .contains("SHA-256"));
+        let jobs = call(&service, json!({"type":"installJobs"})).await.unwrap();
+        assert_eq!(jobs[0]["stage"], "failed");
+        call(&service, json!({"type":"dismissInstallJob","taskId":ID}))
+            .await
+            .unwrap();
+        assert!(service.install_jobs.list().is_empty());
+        service.shutdown().await.unwrap();
+        drop(service);
+        let service = Service::start(root.into(), None).await.unwrap();
+        let apps = call(&service, json!({"type":"installedApps"}))
+            .await
+            .unwrap();
+        assert_eq!(apps[0]["previousVersions"], json!([first_dir]));
+        assert_eq!(apps[0]["verification"], "verified");
+        assert_eq!(apps[0]["executableExists"], true);
+        assert_eq!(apps[0]["installDirExists"], true);
+        fs::remove_file(&exe).unwrap();
+        assert_eq!(
+            installed_apps(&service).await.unwrap()[0]["executableExists"],
+            false
+        );
+        assert!(call(
+            &service,
+            json!({"type":"launchInstalledApp","appId":app_id})
+        )
+        .await
+        .is_err());
+        let result = call(
+            &service,
+            json!({"type":"uninstallInstalledApp","appId":app_id}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["warnings"], json!([]));
+        assert!(!first_dir.exists() && !exe.parent().unwrap().exists());
+        assert!(root.join("app.zip").exists());
+        assert!(service.manager.installed_apps().await.unwrap().is_empty());
+        service.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn installer_waits_for_consent_and_rechecks_file_before_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = fixture(tmp.path(), "setup.msi", "completed", "unverified").await;
+        let job = call(&service, install_request()).await.unwrap();
+        assert_eq!(job["stage"], "ready_to_launch");
+        assert_eq!(job["verification"], "unverified");
+        assert!(service.manager.installed_apps().await.unwrap().is_empty());
+        fs::write(tmp.path().join("setup.msi"), b"changed").unwrap();
+        assert!(
+            call(&service, json!({"type":"launchInstaller","taskId":ID}))
+                .await
+                .unwrap_err()
+                .contains("SHA-256")
+        );
+        service.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn listener_handles_terminal_downloads_and_checks_companion_hash() {
+        for (status, verification, expected, stage) in [
+            ("failed", "pending", None, "failed"),
+            ("cancelled", "pending", None, "cancelled"),
+            ("completed", "failed", None, "failed"),
+            ("completed", "unverified", Some("0".repeat(64)), "failed"),
+            (
+                "completed",
+                "unverified",
+                Some(format!("{:x}", Sha256::digest(ZIP))),
+                "completed",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let service = fixture(tmp.path(), "app.zip", status, verification).await;
+            let task = service.manager.task(ID.into()).await.unwrap();
+            let mut rx = service.install_jobs.subscribe();
+            let options = PendingInstall {
+                desktop: Some(false),
+                start_menu: Some(false),
+                expected,
+                ..Default::default()
+            };
+            service
+                .install_jobs
+                .publish(&InstallJobState::new(&task, None, None, options).unwrap());
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                rx.wait_for(|jobs| jobs.first().is_some_and(|j| j.stage == stage)),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let apps = service.manager.installed_apps().await.unwrap();
+            if stage == "completed" {
+                assert_eq!(
+                    apps[0].verification,
+                    githubsp_lib::model::Verification::Verified
+                );
+                assert!(apps[0].executable_path.as_ref().unwrap().is_file());
+            } else {
+                assert!(!service.install_root().exists() && apps.is_empty());
+            }
+            service.shutdown().await.unwrap();
+        }
+    }
+
     #[test]
     fn request_contract_rejects_unknown_actions_and_preserves_camel_case() {
         assert!(action("execute").is_err());

@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod agent;
 mod commands;
+mod hardware;
+mod install_jobs;
 mod log;
 mod platform;
 mod service;
@@ -368,6 +370,20 @@ fn compute_taskbar_progress(tasks: &[githubsp_lib::model::Task]) -> ProgressBarS
 }
 
 fn stream_state(app: tauri::AppHandle, service: Arc<Service>) {
+    let mut installs = service.install_jobs.subscribe();
+    let install_app = app.clone();
+    let mut stop = service.agent_stop.subscribe();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = stop.changed() => break,
+                result = installs.changed() => {
+                    if result.is_err() { break; }
+                    let _ = install_app.emit_to("main", "store-install-state", installs.borrow_and_update().clone());
+                }
+            }
+        }
+    });
     tauri::async_runtime::spawn(async move {
         let (notice_tx, mut notice_rx) = tokio::sync::mpsc::channel::<()>(1);
         let notice_app = app.clone();
