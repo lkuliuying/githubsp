@@ -146,26 +146,67 @@ impl Actor {
             .unwrap_or_default();
         ledger.action(id, action)?;
         let event = ledger.event(id)?;
+        let repository = event.repository.clone();
+        let release_id = event.release.id;
+        self.save_disposition(ledger, &repository, release_id, action)
+    }
+
+    pub(super) fn skip_release(
+        &mut self,
+        repository: &str,
+        release_id: u64,
+        skip: bool,
+    ) -> Result<()> {
+        let mut ledger = self
+            .store
+            .get_json::<crate::update_center::Ledger>("update_ledger")?
+            .unwrap_or_default();
+        ledger.validate()?;
+        let action = if skip { "skip" } else { "unskip" };
+        if let Some(id) = ledger
+            .events
+            .iter()
+            .find(|event| {
+                event.repository.eq_ignore_ascii_case(repository) && event.release.id == release_id
+            })
+            .map(|event| event.id)
+        {
+            ledger.action(id, action)?;
+        } else if !self.is_latest(repository, release_id) {
+            return Err(DownloadError::new(
+                ErrorKind::NotFound,
+                "项目版本已变化，请刷新后重试",
+            ));
+        }
+        self.save_disposition(ledger, repository, release_id, action)
+    }
+
+    fn is_latest(&self, repository: &str, release_id: u64) -> bool {
+        self.favorites.iter().any(|favorite| {
+            favorite.repository.eq_ignore_ascii_case(repository)
+                && favorite
+                    .latest
+                    .as_ref()
+                    .is_some_and(|latest| latest.id == release_id)
+        })
+    }
+
+    fn save_disposition(
+        &mut self,
+        ledger: crate::update_center::Ledger,
+        repository: &str,
+        release_id: u64,
+        action: &str,
+    ) -> Result<()> {
         let mut state = self.watch_state.clone();
-        let entry = state.entry_mut(&event.repository);
-        if action == "skip" && !entry.skipped_release_ids.contains(&event.release.id) {
-            entry.skipped_release_ids.push(event.release.id);
+        let entry = state.entry_mut(repository);
+        if action == "skip" && !entry.skipped_release_ids.contains(&release_id) {
+            entry.skipped_release_ids.push(release_id);
         }
         if action == "unskip" {
-            entry
-                .skipped_release_ids
-                .retain(|release| *release != event.release.id);
-        }
-        if action != "unskip"
-            && self.favorites.iter().any(|favorite| {
-                favorite.repository.eq_ignore_ascii_case(&event.repository)
-                    && favorite
-                        .latest
-                        .as_ref()
-                        .is_some_and(|latest| latest.id == event.release.id)
-            })
-        {
-            entry.acked_release_id = Some(event.release.id);
+            entry.skipped_release_ids.retain(|id| *id != release_id);
+        } else if self.is_latest(repository, release_id) {
+            entry.acked_release_id = Some(release_id);
         }
         self.store.save_center(None, &state, &ledger)?;
         self.watch_state = state;
@@ -307,7 +348,6 @@ impl Actor {
     }
 
     pub(super) fn set_watch_rule(&mut self, repository: &str, mut rule: WatchRule) -> Result<()> {
-        rule.auto_download_override = Some(rule.auto_download);
         crate::watchlist::validate_rule(&crate::watchlist::PortableRule::from(&rule))?;
         if let Some(directory) = &rule.download_directory {
             if !directory.is_absolute() || !directory.is_dir() {

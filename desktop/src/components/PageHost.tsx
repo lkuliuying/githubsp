@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -8,7 +9,7 @@ import {
 import type { View } from "@/lib/api";
 import { PageActivity } from "./PageActivity";
 
-export function PageHost({
+export const PageHost = memo(function PageHost({
   view,
   pages,
 }: {
@@ -56,4 +57,4 @@ export function PageHost({
       })}
     </div>
   );
-}
+});

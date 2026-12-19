@@ -326,6 +326,8 @@ enum Operation {
         Option<Box<crate::catalog::Release>>,
     ),
     UpdateAction(u64, String),
+    SkipRelease(String, u64, bool),
+    AssetPreference(String, crate::selection::AssetPreference),
     ProjectLabels(String, String, Vec<String>),
     ImportWatchlist(String, PathBuf, String, String),
     AckWatch(Option<String>),
@@ -538,11 +540,22 @@ impl Manager {
         page: u32,
         page_size: usize,
     ) -> Result<crate::history::HistoryPage> {
+        self.history_with_options(query, status, page, page_size, Default::default())
+            .await
+    }
+    pub async fn history_with_options(
+        &self,
+        query: String,
+        status: Option<TaskStatus>,
+        page: u32,
+        page_size: usize,
+        options: crate::history::HistoryOptions,
+    ) -> Result<crate::history::HistoryPage> {
         crate::history::normalize_query(&query, page)?;
         let revision = self.snapshot().await?.history_revision;
         self.readers
             .run(move |store, _| {
-                store.query_history_sized(&query, status, page, page_size, revision)
+                store.query_history_with_options(&query, status, page, page_size, revision, options)
             })
             .await
     }
@@ -658,6 +671,23 @@ impl Manager {
     }
     pub async fn update_action(&self, id: u64, action: String) -> Result<Snapshot> {
         self.request(Operation::UpdateAction(id, action)).await
+    }
+    pub async fn skip_release(
+        &self,
+        repository: String,
+        release_id: u64,
+        skip: bool,
+    ) -> Result<Snapshot> {
+        self.request(Operation::SkipRelease(repository, release_id, skip))
+            .await
+    }
+    pub async fn asset_preference(
+        &self,
+        repository: String,
+        preference: crate::selection::AssetPreference,
+    ) -> Result<Snapshot> {
+        self.request(Operation::AssetPreference(repository, preference))
+            .await
     }
     pub async fn project_labels(
         &self,
@@ -1249,6 +1279,18 @@ impl Actor {
             Operation::WatchUpdate(favorite, entry, notify, release) => {
                 self.update_watch(favorite, *entry, notify, release.as_deref())
             }
+            Operation::SkipRelease(repository, release_id, skip) => {
+                self.skip_release(&repository, release_id, skip)
+            }
+            Operation::AssetPreference(repository, preference) => {
+                let mut rule = self
+                    .watch_state
+                    .entry(&repository)
+                    .map(|entry| entry.rule.clone())
+                    .unwrap_or_default();
+                rule.preference = Some(preference);
+                self.set_watch_rule(&repository, rule)
+            }
             Operation::UpdateAction(id, action) => self.update_disposition(id, &action),
             Operation::ProjectLabels(repository, group, tags) => {
                 self.project_labels(&repository, group, tags)
@@ -1257,7 +1299,11 @@ impl Actor {
                 self.import_watchlist(&input, &directory, &policy, &fingerprint)
             }
             Operation::AckWatch(repository) => self.ack_watch(repository),
-            Operation::WatchRule(repository, rule) => self.set_watch_rule(&repository, rule),
+            Operation::WatchRule(repository, mut rule) => {
+                // 旧版 Agent 和项目设置通过 autoDownload 显式指定开关。
+                rule.auto_download_override = Some(rule.auto_download);
+                self.set_watch_rule(&repository, rule)
+            }
             Operation::CheckProgress(progress) => {
                 self.checking = progress;
                 self.publish();

@@ -14,9 +14,9 @@ import {
   FolderOpen,
   X,
 } from "lucide-react";
-import { connect, notify, request, useWorkspace } from "./lib/api";
+import { connect, dismissMessage, notify, request, useWorkspaceSelector } from "./lib/api";
 import { Button } from "./components/ui/button";
-import { useJob } from "./components/common";
+import { useJob, useReducedMotion } from "./components/common";
 import { bytes, duration, relativeTime, type Snapshot } from "./lib/model";
 import appIcon from "./assets/app-icon.svg";
 
@@ -57,7 +57,14 @@ function describe(notice: Notice, snapshot: Snapshot) {
 }
 
 export function NoticeApp() {
-  const { snapshot, message } = useWorkspace();
+  const { snapshot, message, info: bootstrap } = useWorkspaceSelector(
+    ({ snapshot, message, info }) => ({ snapshot, message, info }),
+    (a, b) => a.message === b.message && a.info === b.info &&
+      a.snapshot?.notices === b.snapshot?.notices &&
+      a.snapshot?.settings.reduceMotion === b.snapshot?.settings.reduceMotion &&
+      !!a.snapshot === !!b.snapshot,
+  );
+  useReducedMotion(!!snapshot?.settings.reduceMotion || !!bootstrap?.systemReduceMotion);
   const { busy, run } = useJob();
   const [paused, setPaused] = useState(false);
   useEffect(() => {
@@ -68,24 +75,33 @@ export function NoticeApp() {
   const notices = [...(snapshot?.notices ?? [])].sort((a, b) => b.createdAt - a.createdAt);
   const key = notices.map((notice) => notice.id).join(",");
   useEffect(() => {
-    if (paused || !snapshot) return;
+    setPaused(false);
+    dismissMessage();
+    if (snapshot && !notices.length)
+      void request("hideNotice").catch((error) => notify(String(error), "error"));
+  }, [key, !!snapshot]);
+  useEffect(() => {
+    if (paused || !notices.length) return;
     const timer = setTimeout(() => {
       void request("hideNotice").catch((error) => notify(String(error), "error"));
     }, VISIBLE_MS);
     return () => clearTimeout(timer);
   }, [paused, key, !!snapshot]);
   // 窗口高度跟随内容，并贴住屏幕右下角（与 Rust 创建窗口时的位置一致）。
+  const resize = useRef(Promise.resolve());
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!isTauri() || !root.current) return;
     const height = Math.ceil(root.current.getBoundingClientRect().height);
     if (height < 60) return;
-    void (async () => {
+    let cancelled = false;
+    resize.current = resize.current.then(async () => {
+      if (cancelled) return;
       try {
         const win = getCurrentWindow();
         await win.setSize(new LogicalSize(380, height));
         const monitor = await primaryMonitor();
-        if (!monitor) return;
+        if (!monitor || cancelled) return;
         const scale = monitor.scaleFactor;
         await win.setPosition(
           new PhysicalPosition(
@@ -96,11 +112,16 @@ export function NoticeApp() {
       } catch {
         // 无法调整尺寸时保留默认窗口大小。
       }
-    })();
+    });
+    return () => { cancelled = true; };
   }, [key, message?.text, !!snapshot]);
-  const hide = () => run(() => request("hideNotice"));
+  const hide = () => {
+    setPaused(false);
+    void run(() => request("hideNotice"));
+  };
   const open = (notice: Notice) =>
     run(async () => {
+      setPaused(false);
       await request("showMain", {
         view: notice.kind === "favorite_updated" ? "software" : "queue",
       });
@@ -153,6 +174,7 @@ export function NoticeApp() {
             disabled={busy}
             onClick={() =>
               run(async () => {
+                setPaused(false);
                 await request("openDirectory", { taskId: info.task!.id });
                 await request("hideNotice");
               })

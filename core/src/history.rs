@@ -7,6 +7,12 @@ use serde::Serialize;
 pub const PAGE_SIZE: usize = 20;
 /// 界面可选的每页条数范围。
 pub const PAGE_SIZE_RANGE: std::ops::RangeInclusive<usize> = 5..=100;
+#[derive(Default)]
+pub struct HistoryOptions {
+    pub skip_file_checks: bool,
+    pub by_completion: bool,
+}
+
 pub const RECENT_TASKS: usize = 50;
 
 #[derive(Serialize)]
@@ -57,13 +63,17 @@ pub(crate) fn changed(old: &Task, next: &Task) -> bool {
         || old.details.completed_at != next.details.completed_at
 }
 
-pub(crate) fn entry(task: Task) -> HistoryEntry {
+pub(crate) fn entry(task: Task, check_files: bool) -> HistoryEntry {
     let file_state = if task.status == TaskStatus::Completed {
-        match task.final_path.as_ref().map(std::fs::metadata) {
-            Some(Ok(metadata)) if metadata.is_file() => "present",
-            Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => "missing",
-            Some(Err(_)) => "inaccessible",
-            _ => "missing",
+        if !check_files {
+            "unchecked"
+        } else {
+            match task.final_path.as_ref().map(std::fs::metadata) {
+                Some(Ok(metadata)) if metadata.is_file() => "present",
+                Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => "missing",
+                Some(Err(_)) => "inaccessible",
+                _ => "missing",
+            }
         }
     } else {
         "unfinished"

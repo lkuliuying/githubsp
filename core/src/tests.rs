@@ -1883,6 +1883,30 @@ async fn update_center_preserves_cursor_dispositions_labels_downloads_and_backup
         .unwrap();
     let baseline = manager.update_page(None, 10, None, false).await.unwrap();
     assert!(baseline.events.is_empty());
+    for skip in [true, false] {
+        let result = manager
+            .skip_release("test/repo".into(), 1, skip)
+            .await
+            .unwrap();
+        let watched = result.watch_state.entry("test/repo").unwrap();
+        assert_eq!(watched.skipped_release_ids.contains(&1), skip);
+        assert_eq!(watched.acked_release_id, Some(1));
+        assert!(manager
+            .update_page(None, 10, None, false)
+            .await
+            .unwrap()
+            .events
+            .is_empty());
+    }
+    let result = manager
+        .asset_preference("test/repo".into(), Default::default())
+        .await
+        .unwrap();
+    let rule = &result.watch_state.entry("test/repo").unwrap().rule;
+    assert!(rule.preference.is_some());
+    assert_eq!(rule.auto_download_override, None);
+    assert!(rule.automatic(true));
+    assert!(!rule.automatic(false));
     manager
         .project_labels(
             "test/repo".into(),
@@ -1927,6 +1951,22 @@ async fn update_center_preserves_cursor_dispositions_labels_downloads_and_backup
         vec!["Rust"]
     );
     assert!(state.watch_state.is_unread(&state.favorites[0]));
+    for skip in [true, false] {
+        let result = manager
+            .skip_release("Test/Repo".into(), 2, skip)
+            .await
+            .unwrap();
+        assert_eq!(manager.update_event(id).await.unwrap().skipped, skip);
+        assert_eq!(
+            result
+                .watch_state
+                .entry("test/repo")
+                .unwrap()
+                .skipped_release_ids
+                .contains(&2),
+            skip
+        );
+    }
     manager.update_action(id, "skip".into()).await.unwrap();
     // 同一标签的 Atom/API 身份变化不能产生第二条事件或恢复提醒。
     favorite.latest = Some(summary(200, "v2"));

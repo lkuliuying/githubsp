@@ -246,6 +246,26 @@ fn install_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 
 fn stream_state(app: tauri::AppHandle, service: Arc<Service>) {
     tauri::async_runtime::spawn(async move {
+        let (notice_tx, mut notice_rx) = tokio::sync::mpsc::channel::<()>(1);
+        let notice_app = app.clone();
+        let notice_state = service.state.clone();
+        tauri::async_runtime::spawn(async move {
+            while notice_rx.recv().await.is_some() {
+                if notice_state
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|state| state.notices.is_empty())
+                {
+                    continue;
+                }
+                let handle = notice_app.clone();
+                if let Err(error) =
+                    tauri::async_runtime::spawn_blocking(move || show_notice(&handle)).await
+                {
+                    log::write("error", &format!("提醒窗口显示失败：{error}"));
+                }
+            }
+        });
         let mut receiver = service.state.clone();
         let mut previous: Option<Arc<githubsp_lib::model::Snapshot>> = None;
         let mut last_tray: Option<(usize, usize)> = None;
@@ -278,7 +298,7 @@ fn stream_state(app: tauri::AppHandle, service: Arc<Service>) {
                         }
                 });
                 if new_notice {
-                    show_notice(&app);
+                    let _ = notice_tx.try_send(());
                 }
             }
             let unread = snapshot
@@ -306,7 +326,17 @@ fn stream_state(app: tauri::AppHandle, service: Arc<Service>) {
 
 fn show_notice(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("notice") {
-        if let Err(error) = window.show() {
+        #[cfg(windows)]
+        let shown = window.hwnd().map(|hwnd| {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+            // HWND 来自仍由 Tauri 持有的提醒窗口，返回值仅表示此前是否可见。
+            unsafe {
+                ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
+            }
+        });
+        #[cfg(not(windows))]
+        let shown = window.show();
+        if let Err(error) = shown {
             log::write("error", &format!("提醒窗口显示失败：{error}"));
         }
         return;

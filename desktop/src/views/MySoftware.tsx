@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDownToLine,
   ArrowRight,
@@ -68,7 +68,7 @@ const verificationLabels: Record<string, string> = {
   failed: "校验失败",
 };
 
-export function MySoftware() {
+export const MySoftware = memo(function MySoftware() {
   const visible = usePageActive();
   const { snapshot, connected } = useWorkspaceSelector(
     (workspace) => ({
@@ -78,17 +78,12 @@ export function MySoftware() {
     (prev, next) =>
       prev.connected === next.connected &&
       prev.snapshot?.historyRevision === next.snapshot?.historyRevision &&
-      prev.snapshot?.checking.active === next.snapshot?.checking.active &&
-      prev.snapshot?.checking.done === next.snapshot?.checking.done &&
-      prev.snapshot?.checking.total === next.snapshot?.checking.total &&
-      prev.snapshot?.checking.current === next.snapshot?.checking.current &&
+      prev.snapshot?.checking === next.snapshot?.checking &&
       prev.snapshot?.settings.autoCheck === next.snapshot?.settings.autoCheck &&
       prev.snapshot?.settings.watchIntervalMs === next.snapshot?.settings.watchIntervalMs &&
       prev.snapshot?.apiStatus.error === next.snapshot?.apiStatus.error &&
-      JSON.stringify(prev.snapshot?.favorites ?? null) ===
-        JSON.stringify(next.snapshot?.favorites ?? null) &&
-      JSON.stringify(prev.snapshot?.watchState ?? null) ===
-        JSON.stringify(next.snapshot?.watchState ?? null),
+      prev.snapshot?.favorites === next.snapshot?.favorites &&
+      prev.snapshot?.watchState === next.snapshot?.watchState,
   );
   const [tab, setTab] = useState<"software" | "feed">("software");
   const [filter, setFilter] = useState<Filter>("all");
@@ -159,9 +154,22 @@ export function MySoftware() {
   const updates = projects.filter((project) => project.state === "update").length;
   const issues = projects.filter((project) => project.fileIssue).length;
   const unreadCount = projects.filter((project) => project.unread).length;
+  useEffect(() => {
+    if (filter === "issue" && !issues) setFilter("all");
+    if (group && !groups.includes(group)) setGroup("");
+    if (selection && !selected) select(null);
+    if (page !== listPage) setPage(listPage);
+  }, [filter, issues, group, groups, selection, selected, page, listPage]);
+  const restoreTriggerFocus = useRef(false);
+  useEffect(() => {
+    if (!selection && restoreTriggerFocus.current) {
+      detailTrigger.current?.focus({ preventScroll: true });
+      restoreTriggerFocus.current = false;
+    }
+  }, [selection]);
   const closeDetails = () => {
+    restoreTriggerFocus.current = true;
     select(null);
-    detailTrigger.current?.focus({ preventScroll: true });
   };
 
   // ---- 操作 ----
@@ -218,20 +226,12 @@ export function MySoftware() {
     run(async () => {
       const latest = project.favorite?.latest;
       if (!latest) return;
-      // 「忽略此版本」记录在更新动态里；基线版本没有动态时退化为标为已读。
-      const page = await request<UpdatePage>("updates", {
-        cursor: null,
-        limit: 20,
+      await request("skipRelease", {
         repository: project.repository,
-        recent: true,
+        releaseId: latest.id,
+        skip: !project.skipped,
       });
-      const event = page.events.find((item) => item.release.id === latest.id);
-      if (event)
-        await request("updateAction", {
-          id: event.id,
-          action: project.skipped ? "unskip" : "skip",
-        });
-      else await request("favoriteDismiss", { repository: project.repository });
+      notify(`${project.skipped ? "已取消忽略" : "已忽略"} ${project.repository} · ${latest.tag}`, "success");
     });
 
   const primary = (project: SoftwareProject, wide = false) => {
@@ -247,7 +247,7 @@ export function MySoftware() {
           onClick={() => download(project)}
         >
           <ArrowDownToLine size={14} />
-          更新到 {tag}
+          <span>更新到 {tag}</span>
         </Button>
       );
     if (project.state === "fresh")
@@ -259,7 +259,7 @@ export function MySoftware() {
           onClick={() => download(project)}
         >
           <ArrowDownToLine size={14} />
-          下载 {tag}
+          <span>下载 {tag}</span>
         </Button>
       );
     if (project.state === "unwatched")
@@ -271,7 +271,7 @@ export function MySoftware() {
           onClick={() => watch(project)}
         >
           <BellPlus size={14} />
-          关注更新
+          <span>关注更新</span>
         </Button>
       );
     return null;
@@ -375,7 +375,7 @@ export function MySoftware() {
           </div>
           <WatchlistTransfer />
           {updates > 1 && (
-            <Button disabled={busy || !connected} onClick={updateAll}>
+            <Button aria-label="全部更新" disabled={busy || !connected} onClick={updateAll}>
               <ArrowDownToLine size={15} />
               <span className="collapsible-label">全部更新</span>
               <span className="count-label">
@@ -402,10 +402,11 @@ export function MySoftware() {
           <Button
             variant="default"
             disabled={!connected}
+            aria-label="添加软件"
             onClick={() => setAdding(true)}
           >
             <Plus size={16} />
-            添加软件
+            <span className="collapsible-label">添加软件</span>
           </Button>
         </div>
       </PageHeader>
@@ -672,7 +673,7 @@ export function MySoftware() {
                         )}
                         <Menu
                           label={`${project.repository} 的更多操作`}
-                          disabled={busy}
+                          disabled={busy || !connected}
                           items={menuItems(project)}
                         />
                       </div>
@@ -779,7 +780,7 @@ export function MySoftware() {
       )}
     </section>
   );
-}
+});
 
 function formatInterval(ms: number) {
   return ms < 3_600_000 ? `${ms / 60_000} 分钟` : `${ms / 3_600_000} 小时`;
@@ -834,8 +835,8 @@ function SoftwareInspector({
         if (current) {
           const detail = await request<UpdateEvent>("updateDetail", {
             id: current.id,
-          });
-          if (!cancelled) setNotes(detail.notes);
+          }).catch(() => null);
+          if (!cancelled && detail) setNotes(detail.notes);
         }
       })
       .catch(() => {
@@ -844,7 +845,7 @@ function SoftwareInspector({
     return () => {
       cancelled = true;
     };
-  }, [favorite?.repository, latest?.id]);
+  }, [favorite?.repository, latest?.id, project.skipped]);
   const rule = entry?.rule;
   const autoDownload =
     rule?.autoDownloadOverride ??
@@ -1084,11 +1085,13 @@ function ProjectSettings({
     >
       <h3 className="sw-form-title">新版本</h3>
       <Toggle
+        disabled={busy}
         title="包含预发布版本"
         checked={rule.includePrerelease}
         onChange={(value) => setRule({ ...rule, includePrerelease: value })}
       />
       <Toggle
+        disabled={busy}
         title="自动下载新版本"
         description="开启自动检查后生效，下载会进入下载队列。"
         checked={rule.autoDownload}
@@ -1104,6 +1107,7 @@ function ProjectSettings({
         附件名称匹配 <span className="muted">可选</span>
       </label>
       <Input
+        disabled={busy}
         id="watch-pattern"
         placeholder="例如 *windows*x64*.zip，留空使用全局规则"
         value={rule.assetPattern || ""}
@@ -1130,6 +1134,7 @@ function ProjectSettings({
         分组
       </label>
       <Input
+        disabled={busy}
         id="project-group"
         value={group}
         maxLength={40}
@@ -1140,6 +1145,7 @@ function ProjectSettings({
         标签 <span className="muted">用逗号分隔，最多 12 个</span>
       </label>
       <Input
+        disabled={busy}
         id="project-tags"
         value={tags}
         onChange={(event) => setTags(event.target.value)}

@@ -17,6 +17,7 @@ interface Drag {
   rows: HTMLElement[];
   mids: number[];
   step: number;
+  zoom: number;
   min: number;
   max: number;
   handle: HTMLElement;
@@ -76,6 +77,10 @@ export function useDragSort({
     }
   };
 
+  useLayoutEffect(() => {
+    finish(false);
+  }, [ids.join("\0"), disabled]);
+
   const handle = (id: string) => ({
     onPointerDown(event: PointerEvent<HTMLElement>) {
       if (disabled || event.button !== 0 || drag.current) return;
@@ -105,6 +110,7 @@ export function useDragSort({
         escape,
         mids: rects.map((rect) => rect.top + rect.height / 2),
         step,
+        zoom: elements[from].offsetHeight ? rects[from].height / elements[from].offsetHeight || 1 : 1,
         min: rects[0].top - rects[from].top,
         max: rects[rects.length - 1].top - rects[from].top,
         handle: event.currentTarget,
@@ -129,7 +135,7 @@ export function useDragSort({
       state.to = to;
       state.rows.forEach((row, index) => {
         if (index === state.from) {
-          row.style.transform = `translateY(${dy}px)`;
+          row.style.transform = `translateY(${dy / state.zoom}px)`;
           return;
         }
         const shift =
@@ -138,7 +144,7 @@ export function useDragSort({
             : to <= index && index < state.from
               ? state.step
               : 0;
-        row.style.transform = shift ? `translateY(${shift}px)` : "";
+        row.style.transform = shift ? `translateY(${shift / state.zoom}px)` : "";
       });
     },
     onPointerUp(event: PointerEvent<HTMLElement>) {
@@ -148,7 +154,7 @@ export function useDragSort({
       if (drag.current?.pointer === event.pointerId) finish(false);
     },
     onLostPointerCapture(event: PointerEvent<HTMLElement>) {
-      if (drag.current?.pointer === event.pointerId) finish(true);
+      if (drag.current?.pointer === event.pointerId) finish(false);
     },
     onKeyDown(event: KeyboardEvent<HTMLElement>) {
       if (drag.current || disabled) return;

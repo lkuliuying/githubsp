@@ -1,5 +1,6 @@
 /* 面板高度跟随内容，最高占满剩余空间；内容超出时列表内部滚动，底栏留在底部。 */
 .workbench {
+  container: workbench / inline-size;
   flex: 0 1 auto;
   min-height: 0;
   display: grid;
@@ -17,6 +18,7 @@
   grid-template-columns: minmax(0, 1fr) 320px;
 }
 .task-list-pane {
+  container: workbench / inline-size;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -31,10 +33,15 @@
   flex-shrink: 0;
 }
 .tabs {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
   display: flex;
   gap: 3px;
 }
 .tabs button {
+  flex: none;
   font-size: 13px;
   color: var(--muted);
   padding: 6px 8px;
@@ -177,6 +184,17 @@
   line-height: 1.35;
   white-space: nowrap;
   overflow: hidden;
+}
+.task-origin > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-origin time,
+.task-row-note[title] {
+  position: relative;
+  z-index: 1;
+  cursor: pointer;
+  flex: none;
 }
 .task-row-tail {
   display: grid;
@@ -769,6 +787,12 @@
   padding-left: 20px;
   margin: 8px 0;
 }
+.markdown ul { list-style: disc; }
+.markdown ol { list-style: decimal; }
+.markdown ul ul { list-style: circle; }
+.markdown ol ol { list-style: lower-alpha; }
+.markdown ul ul ul { list-style: square; }
+.markdown ol ol ol { list-style: lower-roman; }
 .markdown code {
   font-size: 13px;
   background: var(--surface-hover);
@@ -788,6 +812,9 @@
   margin: 10px 0;
 }
 .markdown table {
+  display: block;
+  overflow-x: auto;
+  overflow-wrap: normal;
   border-collapse: collapse;
   width: 100%;
   font-size: 13px;
@@ -1218,17 +1245,13 @@
 .settings-panels:not(:has(.settings-row)) > .settings-empty {
   display: block;
 }
-@media (max-width: 1000px) {
+@container shell (max-width: 1000px) {
   .settings-toolbar {
     gap: 9px;
   }
   .settings-search {
     flex-basis: 100%;
     margin-left: 0;
-  }
-  .settings-row {
-    padding: 12px;
-    gap: 12px;
   }
   .settings-row-control {
     max-width: 52%;
@@ -1237,7 +1260,7 @@
     width: 175px;
   }
 }
-@media (max-width: 859px) {
+@container shell (max-width: 859px) {
   .settings-toolbar {
     top: -16px;
     margin-top: -16px;
@@ -1446,13 +1469,12 @@
     transform: translateY(0);
   }
 }
-@media (max-width: 1120px) {
-  .page {
-    padding: 16px 18px;
-  }
+@container shell (max-width: 1120px) {
   .titlebar {
     padding-left: 18px;
   }
+}
+@container page (max-width: 860px) {
   .workbench.has-inspector {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1467,22 +1489,10 @@
   .workbench.has-inspector .task-list-pane {
     visibility: hidden;
   }
-  .list-toolbar {
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 12px;
-  }
-  .list-toolbar .search-box:not(.grow) {
-    max-width: none;
-    width: 100%;
-  }
-  .task-row {
-    padding: 12px 14px;
-    gap: 9px;
-  }
+}
+@container workbench (max-width: 860px) {
   .task-row-tail {
     grid-template-columns: 86px minmax(32px, auto);
-    gap: 5px 8px;
   }
   .bulk-toolbar {
     padding-left: 6px;
@@ -1492,6 +1502,8 @@
     padding: 0 6px;
     font-size: 13px;
   }
+}
+@container shell (max-width: 1120px) {
   .header-actions {
     gap: 5px;
   }
@@ -1506,7 +1518,7 @@
     font-size: 21px;
   }
 }
-@media (max-width: 960px) {
+@container shell (max-width: 960px) {
   .catalog-heading {
     flex-wrap: wrap;
     gap: 12px;
@@ -1531,11 +1543,6 @@
   .page-header p {
     font-size: 13px;
   }
-  .header-actions {
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    max-width: 185px;
-  }
   .new-footer {
     gap: 14px;
   }
@@ -1543,12 +1550,20 @@
     flex-wrap: wrap;
     row-gap: 4px;
   }
+}
+@media (max-width: 960px) {
   .modal-footer .footer-summary {
     flex-basis: 100%;
     margin-bottom: 4px;
   }
 }
+.reduce-motion .spin {
+  animation: none !important;
+}
 @media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none !important;
+  }
   .progress-track[data-indeterminate="true"] > span {
     animation: none !important;
   }

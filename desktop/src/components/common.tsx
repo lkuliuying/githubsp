@@ -73,7 +73,7 @@ export function useJob() {
       active.current = false;
     };
   }, []);
-  const run = async (fn: () => Promise<unknown>) => {
+  const run = useCallback(async (fn: () => Promise<unknown>) => {
     if (locked.current) return;
     locked.current = true;
     setBusy(true);
@@ -86,7 +86,7 @@ export function useJob() {
       locked.current = false;
       if (active.current) setBusy(false);
     }
-  };
+  }, []);
   return { busy, run, active };
 }
 export function Empty({
@@ -155,4 +155,21 @@ export function Toggle({
       />
     </label>
   );
+}
+
+export function useReducedMotion(enabled: boolean) {
+  const [systemReduced, setSystemReduced] = useState(
+    () => matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  useEffect(() => {
+    const media = matchMedia("(prefers-reduced-motion: reduce)");
+    const changed = () => setSystemReduced(media.matches);
+    media.addEventListener("change", changed);
+    return () => media.removeEventListener("change", changed);
+  }, []);
+  const reduced = enabled || systemReduced;
+  useEffect(() => {
+    document.documentElement.classList.toggle("reduce-motion", reduced);
+  }, [reduced]);
+  return reduced;
 }

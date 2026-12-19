@@ -320,6 +320,7 @@ input[type="checkbox"]:focus-visible {
   margin-left: 6px;
 }
 .app-shell {
+  container: shell / inline-size;
   height: 100vh;
   width: 100vw;
   display: flex;
@@ -422,6 +423,7 @@ input[type="checkbox"]:focus-visible {
   -webkit-app-region: drag;
 }
 #page-header-slot {
+  container: header / inline-size;
   flex: 1;
   min-width: 0;
   height: 100%;
@@ -458,6 +460,7 @@ input[type="checkbox"]:focus-visible {
   overflow: hidden;
 }
 .page {
+  container: page / inline-size;
   height: 100%;
   overflow: auto;
   padding: 18px 22px;
@@ -512,6 +515,7 @@ input[type="checkbox"]:focus-visible {
   font-size: 14px;
 }
 .header-actions {
+  flex-wrap: nowrap;
   display: flex;
   align-items: center;
   gap: 8px;

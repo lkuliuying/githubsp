@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { MoreHorizontal } from "lucide-react";
 import { Button } from "./ui/button";
 
@@ -21,21 +22,53 @@ export function Menu({
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [up, setUp] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const shown = items.filter((item): item is MenuItem => !!item);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
-    const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    const el = list.current;
+    const button = trigger.current;
+    if (disabled || !el || !button) {
+      setOpen(false);
+      return;
+    }
+    const rect = button.getBoundingClientRect();
+    // 菜单入场动画会缩放自身，用触发按钮测量实际 zoom。
+    const zoom = button.offsetWidth ? rect.width / button.offsetWidth || 1 : 1;
+    const bottom = Math.max(8, Math.min(innerHeight - 8, rect.bottom + 4));
+    const top = Math.min(innerHeight - 8, Math.max(8, rect.top - 4));
+    const below = innerHeight - bottom - 8;
+    const above = top - 8;
+    el.style.maxHeight = "";
+    const up = el.offsetHeight * zoom > below && above > below;
+    el.classList.toggle("is-up", up);
+    el.style.maxHeight = `${Math.max(0, up ? above : below) / zoom}px`;
+    el.style.maxWidth = `${(innerWidth - 16) / zoom}px`;
+    const left = Math.max(8, Math.min(rect.right, innerWidth - 8) - el.offsetWidth * zoom);
+    el.style.left = `${left / zoom}px`;
+    el.style.top = `${up ? top / zoom - el.offsetHeight : bottom / zoom}px`;
+    const hide = () => setOpen(false);
+    const outside = (event: Event) => {
+      if (!button.contains(event.target as Node) && !el.contains(event.target as Node)) hide();
     };
-    document.addEventListener("pointerdown", outside);
-    root.current
-      ?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
-      ?.focus();
-    return () => document.removeEventListener("pointerdown", outside);
-  }, [open]);
+    const scroll = (event: Event) => {
+      if (event.target !== el) hide();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside);
+    window.addEventListener("scroll", scroll, true);
+    window.addEventListener("resize", hide);
+    window.addEventListener("blur", hide);
+    el.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside);
+      window.removeEventListener("scroll", scroll, true);
+      window.removeEventListener("resize", hide);
+      window.removeEventListener("blur", hide);
+    };
+  }, [open, disabled, shown.length]);
   const close = () => {
     setOpen(false);
     trigger.current?.focus();
@@ -43,7 +76,10 @@ export function Menu({
   return (
     <div
       className="menu"
-      ref={root}
+      onBlur={(event) => {
+        if (!trigger.current?.contains(event.relatedTarget) && !list.current?.contains(event.relatedTarget))
+          setOpen(false);
+      }}
       onKeyDown={(event) => {
         if (!open) return;
         if (event.key === "Escape") {
@@ -54,7 +90,7 @@ export function Menu({
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault();
           const buttons = [
-            ...(root.current?.querySelectorAll<HTMLButtonElement>(
+            ...(list.current?.querySelectorAll<HTMLButtonElement>(
               '[role="menuitem"]:not(:disabled)',
             ) ?? []),
           ];
@@ -74,19 +110,12 @@ export function Menu({
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={disabled}
-        onClick={(event) => {
-          // 靠近滚动区域底部时向上展开，避免菜单被裁切。
-          const rect = event.currentTarget.getBoundingClientRect();
-          const scroller = event.currentTarget.closest(".task-list, .page");
-          const bottom = scroller?.getBoundingClientRect().bottom ?? innerHeight;
-          setUp(bottom - rect.bottom < 40 + shown.length * 32);
-          setOpen(!open);
-        }}
+        onClick={() => setOpen(!open)}
       >
         <MoreHorizontal size={16} />
       </Button>
-      {open && (
-        <div className={`menu-list ${up ? "is-up" : ""}`} role="menu" aria-label={label}>
+      {open && !disabled && createPortal(
+        <div ref={list} className="menu-list" role="menu" aria-label={label}>
           {shown.map((item) => (
             <button
               key={item.label}
@@ -102,7 +131,8 @@ export function Menu({
               {item.label}
             </button>
           ))}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

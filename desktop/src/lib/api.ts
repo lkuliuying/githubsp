@@ -136,10 +136,39 @@ export const notify = (
 
 export const dismissMessage = () => update({ message: null });
 
+// 推送经 JSON 反序列化后引用都会改变。只比较非任务数据，复用未变的切片。
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => sameJson(left[key], right[key]))
+  );
+}
+
 export function acceptSnapshot(snapshot: Snapshot) {
   // 初始请求和推送可能交错，旧修订或重复修订不覆盖当前状态，避免无效广播。
   if (!state.snapshot || snapshot.revision > state.snapshot.revision) {
-    update({ snapshot });
+    const previous = state.snapshot;
+    if (previous) {
+      const reuse = <K extends keyof Snapshot>(key: K) =>
+        sameJson(previous[key], snapshot[key]) ? previous[key] : snapshot[key];
+      update({
+        snapshot: {
+          ...snapshot,
+          settings: reuse("settings"),
+          favorites: reuse("favorites"),
+          watchState: reuse("watchState"),
+          notices: reuse("notices"),
+          diagnostics: reuse("diagnostics"),
+          checking: reuse("checking"),
+        },
+      });
+    } else update({ snapshot });
   }
 }
 

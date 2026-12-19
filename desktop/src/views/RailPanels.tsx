@@ -10,7 +10,7 @@ import {
   Package,
   RefreshCw,
 } from "lucide-react";
-import { navigate, notify, request, useWorkspace } from "@/lib/api";
+import { navigate, notify, request, useWorkspaceSelector } from "@/lib/api";
 import {
   bytes,
   relativeDay,
@@ -29,9 +29,11 @@ import { useConfirm, useJob } from "@/components/common";
 import { downloadFavorite } from "@/lib/actions";
 import { openRepository } from "@/lib/navigation";
 
-/** 最近下载完成的记录（按添加时间从新到旧的第一页）。 */
-function useCompletedHistory(visible: boolean, pageSize: number) {
-  const { snapshot, connected } = useWorkspace();
+/** 最近下载完成的记录（按完成时间从新到旧）。 */
+function useCompletedHistory(visible: boolean, pageSize: number, checkFiles: boolean) {
+  const { historyRevision, connected } = useWorkspaceSelector(({ snapshot, connected }) => ({
+    historyRevision: snapshot?.historyRevision, connected,
+  }));
   const [page, setPage] = useState<HistoryPage | null>(null);
   useEffect(() => {
     if (!visible || !connected) return;
@@ -41,6 +43,8 @@ function useCompletedHistory(visible: boolean, pageSize: number) {
       status: "completed",
       page: 1,
       pageSize,
+      byCompletion: true,
+      checkFiles,
     })
       .then((value) => {
         if (!cancelled) setPage(value);
@@ -49,13 +53,15 @@ function useCompletedHistory(visible: boolean, pageSize: number) {
     return () => {
       cancelled = true;
     };
-  }, [visible, connected, snapshot?.historyRevision, pageSize]);
+  }, [visible, connected, historyRevision, pageSize, checkFiles]);
   return page;
 }
 
 /** 本地下载过的软件，用来判断哪些关注项目可以更新。 */
 function useLocalSoftware(visible: boolean) {
-  const { snapshot, connected } = useWorkspace();
+  const { historyRevision, connected } = useWorkspaceSelector(({ snapshot, connected }) => ({
+    historyRevision: snapshot?.historyRevision, connected,
+  }));
   const [locals, setLocals] = useState<LocalSoftware[] | null>(null);
   useEffect(() => {
     if (!visible || !connected) return;
@@ -68,7 +74,7 @@ function useLocalSoftware(visible: boolean) {
     return () => {
       cancelled = true;
     };
-  }, [visible, connected, snapshot?.historyRevision]);
+  }, [visible, connected, historyRevision]);
   return locals;
 }
 
@@ -102,7 +108,9 @@ function UpdatesCard({
   onSelect?(project: SoftwareProject): void;
   limit: number;
 }) {
-  const { snapshot, connected } = useWorkspace();
+  const { checking, connected } = useWorkspaceSelector(({ snapshot, connected }) => ({
+    checking: snapshot?.checking.active, connected,
+  }));
   const updates = projects.filter((project) => project.state === "update");
   const watched = projects.filter((project) => project.favorite).length;
   const checked = lastChecked(projects);
@@ -181,7 +189,7 @@ function UpdatesCard({
         <div className="rail-note">
           <p>关注的 {watched} 个软件都是最新版本。</p>
           <small>
-            {snapshot?.checking.active
+            {checking
               ? "正在检查更新…"
               : checked
                 ? `上次检查：${relativeTime(checked)}`
@@ -190,7 +198,7 @@ function UpdatesCard({
           <Button
             size="sm"
             variant="ghost"
-            disabled={busy || !connected || snapshot?.checking.active}
+            disabled={busy || !connected || checking}
             onClick={() =>
               request("favoriteCheck", { repository: null }).catch((reason) =>
                 notify(String(reason), "error"),
@@ -199,7 +207,7 @@ function UpdatesCard({
           >
             <RefreshCw
               size={13}
-              className={snapshot?.checking.active ? "spin" : ""}
+              className={checking ? "spin" : ""}
             />
             检查更新
           </Button>
@@ -227,7 +235,14 @@ export function QueueOverview({
   tasks: Task[];
   onShowDone(): void;
 }) {
-  const { snapshot, connected } = useWorkspace();
+  const { snapshot, connected } = useWorkspaceSelector(
+    ({ snapshot, connected }) => ({ snapshot, connected }),
+    (a, b) => a.connected === b.connected &&
+      a.snapshot?.historyRevision === b.snapshot?.historyRevision &&
+      a.snapshot?.completedTasks === b.snapshot?.completedTasks &&
+      a.snapshot?.favorites === b.snapshot?.favorites &&
+      a.snapshot?.watchState === b.snapshot?.watchState,
+  );
   const { busy, run } = useJob();
   const confirm = useConfirm();
   const speed = tasks.reduce((sum, task) => sum + task.speed, 0);
@@ -245,20 +260,13 @@ export function QueueOverview({
       cancelled = true;
     };
   }, [visible, connected, snapshot?.historyRevision]);
-  // 历史按添加时间排序；取第一页再按完成时间挑最近 4 条，先加入、后完成的任务也能出现。
-  const history = useCompletedHistory(visible, 100);
+  const history = useCompletedHistory(visible, 4, true);
   const locals = useLocalSoftware(visible);
   const projects = useMemo(
     () => (snapshot && locals ? buildProjects(snapshot, locals) : []),
     [snapshot, locals],
   );
-  const recent = useMemo(
-    () =>
-      [...(history?.items ?? [])]
-        .sort((a, b) => (b.task.completedAt ?? 0) - (a.task.completedAt ?? 0))
-        .slice(0, 4),
-    [history],
-  );
+  const recent = history?.items ?? [];
   const todayBytes = todayStats?.downloadedBytes ?? 0;
   const todayCount = todayStats?.completedCount ?? 0;
   return (
@@ -364,10 +372,12 @@ export function SoftwareOverview({
   onUpdateAll(): void;
   onSelect(project: SoftwareProject): void;
 }) {
-  const { snapshot, connected } = useWorkspace();
+  const { favorites, connected } = useWorkspaceSelector(({ snapshot, connected }) => ({
+    favorites: snapshot?.favorites, connected,
+  }));
   const [events, setEvents] = useState<UpdateEvent[] | null>(null);
   // 只在关注列表或最新版本变化时重新读取，下载进度刷新不触发。
-  const releasesKey = (snapshot?.favorites ?? [])
+  const releasesKey = (favorites ?? [])
     .map((favorite) => `${favorite.id}:${favorite.latest?.id ?? ""}`)
     .join(",");
   useEffect(() => {
@@ -458,9 +468,8 @@ export function SoftwareOverview({
 
 /** 新建下载右侧：从关注的软件、最近下载过的仓库直接读取版本，以及能粘贴哪些地址。 */
 export function NewDownloadRail({ visible }: { visible: boolean }) {
-  const { snapshot } = useWorkspace();
-  const history = useCompletedHistory(visible, 60);
-  const favorites = snapshot?.favorites ?? [];
+  const history = useCompletedHistory(visible, 60, false);
+  const favorites = useWorkspaceSelector(({ snapshot }) => snapshot?.favorites) ?? [];
   const watched = new Set(favorites.map((item) => item.repository.toLowerCase()));
   const recent: { repository: string; when: number }[] = [];
   for (const { task } of history?.items ?? []) {

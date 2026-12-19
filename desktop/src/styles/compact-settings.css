@@ -105,7 +105,6 @@
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 .task-row .task-progress {
   display: flex;
@@ -222,47 +221,66 @@
   padding: 9px 14px;
 }
 
-@media (max-width: 1120px) {
-  .sw-workbench.has-inspector .sw-row {
-    grid-template-columns: 30px minmax(0, 1fr) auto;
+@container shell (max-width: 1120px) {
+  .page {
+    padding-inline: 18px;
   }
-  .sw-workbench.has-inspector .sw-versions {
-    grid-column: 2 / -1;
-    grid-row: 2;
-  }
-  .sw-workbench.has-inspector .sw-head {
+}
+@container header (max-width: 900px) {
+  .header-stats:not(:has(.limit-popover)) {
     display: none;
   }
 }
-@media (max-width: 1040px) {
-  .header-stats {
+@container header (max-width: 620px) {
+  .header-stats,
+  .page-header .collapsible-label {
     display: none;
   }
 }
-@media (max-width: 960px) {
+@container shell (max-width: 740px) {
+  .sidebar {
+    width: 140px;
+  }
+  .page-header .count-label {
+    display: none;
+  }
+  .page-header .header-actions .button {
+    padding-inline: 6px;
+  }
+}
+@container workbench (max-width: 860px) {
+  .list-toolbar, .list-tools {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .list-toolbar .search-box:not(.grow) {
+    width: 100%;
+    max-width: none;
+  }
+  .task-row {
+    padding-inline: 10px;
+    gap: 8px;
+  }
+  .task-row-tail {
+    gap: 3px 6px;
+  }
+}
+@container workbench (max-width: 700px) {
   .sw-row {
-    grid-template-columns: 30px minmax(0, 1fr) auto;
+    grid-template-columns: 30px minmax(0, 1fr) minmax(0, 160px);
   }
   .sw-versions {
     grid-column: 2 / -1;
     grid-row: 2;
   }
-  .sw-head {
-    display: none;
-  }
-  .list-toolbar {
-    flex-wrap: wrap;
-  }
-  .page-header .collapsible-label {
-    display: none;
-  }
-  .task-row-heading .task-origin {
+  .sw-head, .task-row-heading .task-origin {
     display: none;
   }
 }
 
 /* 分页栏 */
 .pager {
+  flex-wrap: wrap;
   gap: 14px;
 }
 .pager-size {
@@ -285,9 +303,6 @@
 .list-pages .button-icon {
   width: 28px;
   min-height: 28px;
-}
-.task-origin time {
-  cursor: default;
 }
 
 /* ===== 设置页：左侧分类 + 更大的字号（新一轮第二批） ===== */
@@ -451,7 +466,13 @@
 .autosave-status.is-saved {
   color: var(--success);
 }
-@media (max-width: 960px) {
+@container shell (max-width: 1000px) {
+  .settings-row {
+    padding: 12px;
+    gap: 12px;
+  }
+}
+@container shell (max-width: 960px) {
   .settings-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;

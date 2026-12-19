@@ -90,6 +90,14 @@ export interface TokenStatus {
   hint: string | null;
 }
 
+export function sameNetwork(a?: NetworkSettings, b?: NetworkSettings) {
+  const left = a?.mirrors ?? [];
+  const right = b?.mirrors ?? [];
+  return (a?.proxyMode ?? "direct") === (b?.proxyMode ?? "direct") &&
+    (a?.proxyUrl ?? "") === (b?.proxyUrl ?? "") &&
+    left.length === right.length && left.every((url, i) => url === right[i]);
+}
+
 export interface NetworkSettings {
   proxyMode: "direct" | "system" | "custom";
   proxyUrl: string;
@@ -97,7 +105,7 @@ export interface NetworkSettings {
   mirrors?: string[];
 }
 /** 线路下拉框的选项：来自快照里的线路检测列表，包含内置线路和自定义镜像。 */
-export function routeOptions(snapshot: Snapshot | null | undefined) {
+export function routeOptions(snapshot: Pick<Snapshot, "diagnostics"> | null | undefined) {
   return (snapshot?.diagnostics ?? []).map((route) => ({
     id: route.id,
     name: route.name,
@@ -396,6 +404,11 @@ export function parseLimit(input: string, original: number) {
 // 存储保持 KiB/s，设置输入与队列限速统一使用十进制 MB/s。
 export function limitMegabytes(kib: number) {
   return Number(((kib * 1024) / 1_000_000).toFixed(6));
+}
+
+export function showLimit(kib: number) {
+  const mb = limitMegabytes(kib);
+  return String(mb < 0.01 ? mb : Number(mb.toFixed(3)));
 }
 
 export function formatLimit(kib: number) {

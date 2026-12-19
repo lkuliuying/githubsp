@@ -5,6 +5,8 @@ import {
   shortLimit,
   limitMegabytes,
   parseLimit,
+  showLimit,
+  sameNetwork,
   progress,
   settingsFingerprint,
   type Settings,
@@ -27,6 +29,19 @@ describe("前端与 Rust 核心的显示及限速契约", () => {
     expect(settingsFingerprint(saved)).not.toBe(
       settingsFingerprint({ ...pushed, closeToTray: true }),
     );
+  });
+  it("代理模式复原后忽略字段顺序和缺省空镜像", () => {
+    const saved = { proxyMode: "direct" as const, proxyUrl: "", mirrors: ["a", "b"] };
+    expect(sameNetwork(saved, { mirrors: ["a", "b"], proxyUrl: "", proxyMode: "direct" })).toBe(true);
+    expect(sameNetwork(saved, { ...saved, mirrors: ["b", "a"] })).toBe(false);
+    expect(sameNetwork(saved, { ...saved, proxyMode: "system" })).toBe(false);
+    expect(sameNetwork(saved, { ...saved, proxyUrl: "changed" })).toBe(false);
+    expect(sameNetwork(undefined, { ...saved, mirrors: [] })).toBe(true);
+  });
+  it("最低限速显示后可以直接保存", () => {
+    expect(showLimit(1)).toBe("0.001024");
+    for (let kib = 1; kib <= 10; kib++)
+      expect(parseLimit(showLimit(kib), 0)).toBe(kib);
   });
   it("保留原始 KiB 限速精度，并拒绝空值及无效范围", () => {
     expect(parseLimit("1.024", 1000)).toBe(1000);

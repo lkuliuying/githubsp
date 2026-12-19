@@ -12,9 +12,12 @@ export const draftSource = () => downloadDraft.source.trim();
 
 /** 打开新建下载并填入地址；仓库地址默认直接读取版本。 */
 export function openRepository(repository: string, autoload = true) {
-  downloadDraft.source = repository.startsWith("https://")
-    ? repository
-    : `https://github.com/${repository}`;
+  const source = repository.trim();
+  downloadDraft.source = /^https?:\/\//i.test(source) || /[\r\n]/.test(source)
+    ? source
+    : /^(?:www\.)?github\.com\//i.test(source)
+      ? `https://${source}`
+      : `https://github.com/${source}`;
   downloadDraft.autoload = autoload;
   window.dispatchEvent(
     new CustomEvent("githubsp:repository", { detail: downloadDraft.source }),

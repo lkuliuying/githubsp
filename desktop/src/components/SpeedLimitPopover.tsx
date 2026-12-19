@@ -5,14 +5,13 @@ import { Check, Gauge } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { request } from "@/lib/api";
 import {
-  limitMegabytes,
+  showLimit,
   parseLimit,
   shortLimit,
   type Settings,
 } from "@/lib/model";
 
 const presets = [0, 1, 5, 10, 20];
-const showLimit = (kib: number) => String(Number(limitMegabytes(kib).toFixed(3)));
 
 export function SpeedLimitPopover({
   settings,
@@ -30,10 +29,12 @@ export function SpeedLimitPopover({
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const session = useRef(0);
   const closeTimer = useRef<number>();
   const id = useId();
 
   const close = (focus = true) => {
+    session.current++;
     window.clearTimeout(closeTimer.current);
     setOpen(false);
     if (focus) trigger.current?.focus();
@@ -42,35 +43,51 @@ export function SpeedLimitPopover({
     if (!open) return;
     setText(showLimit(current));
     setError("");
-    setDone(false);
+    input.current?.focus();
     input.current?.select();
-    const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) close(false);
+    const outside = (event: Event) => {
+      if (!(event.target instanceof Node) || !root.current?.contains(event.target)) close(false);
     };
     document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    window.addEventListener("blur", outside);
+    return () => {
+      session.current++;
+      window.clearTimeout(closeTimer.current);
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      window.removeEventListener("blur", outside);
+    };
   }, [open]);
-  useEffect(() => () => window.clearTimeout(closeTimer.current), []);
+  useEffect(() => {
+    if (disabled && open) close(false);
+  }, [disabled, open]);
 
   const apply = async (kib: number) => {
+    if (!open || disabled || saving || done) return;
     setError("");
+    const id = session.current;
+    window.clearTimeout(closeTimer.current);
     if (kib !== current) {
       setSaving(true);
       try {
         await request("saveSettings", { settings: { ...settings, limitKib: kib } });
       } catch (reason) {
+        if (session.current !== id) return;
         setError(reason instanceof Error ? reason.message : String(reason));
         return;
       } finally {
-        setSaving(false);
+        if (session.current === id) setSaving(false);
       }
     }
+    if (session.current !== id) return;
     setText(showLimit(kib));
     setDone(true);
     closeTimer.current = window.setTimeout(() => close(), 650);
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (saving || done || disabled) return;
     if (text.trim() === showLimit(current)) return void apply(current);
     try {
       void apply(parseLimit(text, current));
@@ -84,6 +101,10 @@ export function SpeedLimitPopover({
     <div
       className="limit-popover"
       ref={root}
+      onBlur={(event) => {
+        if (open && !saving && !done && !event.currentTarget.contains(event.relatedTarget))
+          close(false);
+      }}
       onKeyDown={(event) => {
         if (open && event.key === "Escape") {
           event.preventDefault();
@@ -101,7 +122,14 @@ export function SpeedLimitPopover({
         aria-controls={open ? id : undefined}
         title="调整下载限速"
         disabled={disabled}
-        onClick={() => (open ? close() : setOpen(true))}
+        onClick={() => {
+          if (open) close();
+          else {
+            setDone(false);
+            setSaving(false);
+            setOpen(true);
+          }
+        }}
       >
         <Gauge size={13} aria-hidden="true" />
         {current ? `限速 ${shortLimit(current)}` : "不限速"}
@@ -124,7 +152,7 @@ export function SpeedLimitPopover({
                     type="button"
                     className={kib === current ? "selected" : ""}
                     aria-pressed={kib === current}
-                    disabled={saving}
+                    disabled={saving || done}
                     onClick={() => void apply(kib)}
                   >
                     {mb ? `${mb} MB/s` : "不限速"}
@@ -134,6 +162,7 @@ export function SpeedLimitPopover({
             </div>
             <div className="limit-field">
               <input
+                disabled={saving || done}
                 ref={input}
                 id={`${id}-input`}
                 className="input"
@@ -147,7 +176,7 @@ export function SpeedLimitPopover({
                 }}
               />
               <span className="limit-unit">MB/s</span>
-              <Button type="submit" variant="default" size="sm" disabled={saving}>
+              <Button type="submit" variant="default" size="sm" disabled={saving || done}>
                 应用
               </Button>
             </div>

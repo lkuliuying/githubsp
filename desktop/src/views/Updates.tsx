@@ -5,25 +5,22 @@ import { Pager, clampPage, usePageSize } from "@/components/Pager";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/dialog";
-import { request, useWorkspaceSelector } from "@/lib/api";
+import { notify, request, useWorkspaceSelector } from "@/lib/api";
 import { date, type UpdateEvent, type UpdatePage } from "@/lib/model";
 import { Markdown } from "@/components/Markdown";
 
 /** 「我的软件 → 更新动态」：按时间列出关注项目发现的新版本。 */
 export function UpdateFeed({ active: shown }: { active: boolean }) {
-  const { connected, watchRepos, latest } = useWorkspaceSelector(
+  const { connected, watchRepos, favorites } = useWorkspaceSelector(
     (workspace) => ({
       connected: workspace.connected,
       watchRepos: workspace.snapshot?.watchState.repositories ?? null,
-      latest:
-        workspace.snapshot?.favorites
-          .map((favorite) => `${favorite.repository}:${favorite.latest?.tag}`)
-          .join("|") ?? "",
+      favorites: workspace.snapshot?.favorites,
     }),
-    (prev, next) =>
-      prev.connected === next.connected &&
-      prev.latest === next.latest &&
-      JSON.stringify(prev.watchRepos) === JSON.stringify(next.watchRepos),
+  );
+  const latest = useMemo(
+    () => favorites?.map((favorite) => `${favorite.repository}:${favorite.latest?.id}:${favorite.latest?.tag}`).join("|"),
+    [favorites],
   );
   const [page, setPage] = useState<UpdatePage | null>(null);
   const [events, setEvents] = useState<UpdateEvent[]>([]);
@@ -35,40 +32,62 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
   const [reading, setReading] = useState(false);
   const { busy, run, active } = useJob();
   const epoch = useRef(0);
+  const detailEpoch = useRef(0);
+  const [loading, setLoading] = useState(false);
   async function load(more = false) {
     const generation = ++epoch.current;
-    const next = await request<UpdatePage>("updates", {
-      cursor: more ? page?.nextCursor : null,
-      limit: 100,
-      repository: null,
-      recent: true,
-    });
-    if (!active.current || generation !== epoch.current) return;
-    setPage(next);
-    setEvents((old) => (more ? [...old, ...next.events] : next.events));
+    setLoading(true);
+    try {
+      const next = await request<UpdatePage>("updates", {
+        cursor: more ? page?.nextCursor : null,
+        limit: 100,
+        repository: null,
+        recent: true,
+      });
+      if (!active.current || generation !== epoch.current) return;
+      setPage(next);
+      setEvents((old) => (more ? [...old, ...next.events] : next.events));
+    } catch (error) {
+      if (active.current && generation === epoch.current) notify(String(error), "error");
+    } finally {
+      if (active.current && generation === epoch.current) setLoading(false);
+    }
   }
   useEffect(() => {
-    if (shown && connected) run(() => load());
+    if (shown && connected) void load();
     return () => {
       epoch.current++;
-      setReading(false);
+      setLoading(false);
     };
   }, [shown, connected, latest]);
   useEffect(() => {
-    if (!shown) setSelected(null);
-  }, [shown]);
+    if (!shown || !connected) {
+      detailEpoch.current++;
+      setReading(false);
+      setSelected(null);
+    }
+  }, [shown, connected]);
   async function detail(id: number) {
-    const generation = ++epoch.current;
+    const generation = ++detailEpoch.current;
     setReading(true);
     try {
       const event = await request<UpdateEvent>("updateDetail", { id });
-      if (active.current && generation === epoch.current) setSelected(event);
+      if (active.current && generation === detailEpoch.current) setSelected(event);
+    } catch (error) {
+      if (active.current && generation === detailEpoch.current) notify(String(error), "error");
     } finally {
-      if (generation === epoch.current) setReading(false);
+      if (active.current && generation === detailEpoch.current) setReading(false);
     }
   }
   async function action(event: UpdateEvent, value: string) {
+    const generation = epoch.current;
     await request("updateAction", { id: event.id, action: value });
+    if (!active.current) return;
+    if (generation !== epoch.current) {
+      // 并发刷新可能读到操作前的状态，重新拉取最新列表。
+      await load();
+      return;
+    }
     const fresh = await request<UpdateEvent>("updateDetail", { id: event.id });
     if (!active.current) return;
     setEvents((old) =>
@@ -104,6 +123,10 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
     [events, watchRepos, group, query],
   );
   const listPage = clampPage(current, filtered.length, pageSize);
+  useEffect(() => {
+    if (group && !groups.includes(group)) setGroup("");
+    if (current !== listPage) setCurrent(listPage);
+  }, [group, groups, current, listPage]);
   return (
     <div className="feed">
       <div className="sw-toolbar">
@@ -134,8 +157,8 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
         <Button
           size="sm"
           variant="ghost"
-          disabled={busy || !connected}
-          onClick={() => run(() => load())}
+          disabled={busy || loading || !connected}
+          onClick={() => void load()}
         >
           <RefreshCw size={14} />
           刷新
@@ -157,8 +180,8 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
             >
               <button
                 className="update-open"
-                disabled={reading}
-                onClick={() => run(() => detail(event.id))}
+                disabled={reading || busy || !connected}
+                onClick={() => void detail(event.id)}
               >
                 <strong>
                   {!event.seenAt && !event.skipped && (
@@ -187,7 +210,7 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
                 {!event.seenAt && (
                   <Button
                     size="sm"
-                    disabled={busy}
+                    disabled={busy || reading || loading || !connected}
                     onClick={() => run(() => action(event, "seen"))}
                   >
                     标为已读
@@ -196,7 +219,7 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
                 <Button
                   size="sm"
                   variant="ghost"
-                  disabled={busy}
+                  disabled={busy || reading || loading || !connected}
                   onClick={() =>
                     run(() => action(event, event.skipped ? "unskip" : "skip"))
                   }
@@ -208,7 +231,7 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
           ))}
         </div>
       )}
-      {filtered.length > 0 && (
+      {(filtered.length > 0 || page?.hasMore) && (
         <Pager
           page={listPage}
           total={filtered.length}
@@ -219,7 +242,7 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
           extra={
             page?.hasMore &&
             listPage * pageSize >= filtered.length && (
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(() => load(true))}>
+              <Button size="sm" variant="ghost" disabled={busy || loading || !connected} onClick={() => void load(true)}>
                 加载更早的动态
               </Button>
             )
@@ -230,7 +253,7 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
         open={!!selected}
         busy={busy}
         onClose={() => {
-          epoch.current++;
+          detailEpoch.current++;
           setSelected(null);
         }}
         title={

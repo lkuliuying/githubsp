@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Check, RefreshCw } from "lucide-react";
-import { request, useWorkspace } from "@/lib/api";
+import { request, useWorkspaceSelector } from "@/lib/api";
 import { bytes, date } from "@/lib/model";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,15 +8,16 @@ import { useJob } from "@/components/common";
 
 /** 设置 → 网络 → 线路检测：比较 GitHub 直连和加速线路的可用性与速度。 */
 export function RouteCheck() {
-  const { snapshot, connected } = useWorkspace();
+  const { diagnostics, diagnosing, connected } = useWorkspaceSelector(({ snapshot, connected }) => ({
+    diagnostics: snapshot?.diagnostics, diagnosing: !!snapshot?.diagnosing, connected,
+  }));
   const [url, setUrl] = useState("");
   const { busy, run } = useJob();
-  const reports = [...(snapshot?.diagnostics ?? [])].sort(
+  const reports = [...(diagnostics ?? [])].sort(
     (a, b) =>
       Number(b.available) - Number(a.available) ||
       b.bytesPerSecond - a.bytesPerSecond,
   );
-  const diagnosing = !!snapshot?.diagnosing;
   return (
     <div className="route-check">
       <div className="input-row">
@@ -26,7 +27,7 @@ export function RouteCheck() {
           placeholder="可选：粘贴一个附件链接来测速，留空使用默认附件"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          disabled={busy || diagnosing}
+          disabled={!connected || busy || diagnosing}
         />
         <Button
           variant="default"
@@ -67,15 +68,15 @@ export function RouteCheck() {
                   </td>
                   <td>
                     <span
-                      className={`status ${report.available ? "status-completed" : "status-failed"}`}
+                      className={`status ${!report.checkedAt ? "" : report.available ? "status-completed" : "status-failed"}`}
                     >
-                      {report.available ? "可用" : "不可用"}
+                      {!report.checkedAt ? (diagnosing ? "检测中…" : "尚未检测") : report.available ? "可用" : "不可用"}
                     </span>
-                    {!report.available && report.error && (
+                    {!!report.checkedAt && !report.available && report.error && (
                       <small>{report.error}</small>
                     )}
                   </td>
-                  <td className="muted">{date(report.checkedAt)}</td>
+                  <td className="muted">{report.checkedAt ? date(report.checkedAt) : "—"}</td>
                 </tr>
               ))}
             </tbody>

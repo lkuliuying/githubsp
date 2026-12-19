@@ -123,6 +123,29 @@ describe("workspace store and selector slicing", () => {
     expect(limitKib).toBe(512);
   });
 
+  it("keeps non-task references stable across fresh IPC payloads", () => {
+    let renders = 0;
+    function Probe() {
+      useWorkspaceSelector(({ snapshot }) => ({
+        settings: snapshot?.settings,
+        favorites: snapshot?.favorites,
+        watch: snapshot?.watchState,
+        diagnostics: snapshot?.diagnostics,
+        notices: snapshot?.notices,
+      }));
+      renders++;
+      return null;
+    }
+    act(() => acceptSnapshot(makeSnapshot(1)));
+    render(<Probe />);
+    act(() => acceptSnapshot(makeSnapshot(2, 100)));
+    expect(renders).toBe(1);
+    const changed = makeSnapshot(3, 200);
+    changed.settings.network = { proxyMode: "system", proxyUrl: "" };
+    act(() => acceptSnapshot(changed));
+    expect(renders).toBe(2);
+  });
+
   it("ignores duplicate or stale snapshot revisions", () => {
     let rev = 0;
     let renders = 0;

@@ -563,7 +563,7 @@ fn today_stats_aggregates_completed_tasks_by_completed_at_without_limit() {
     let root = tempfile::tempdir().unwrap();
     let mut store = Store::open(&root.path().join("tasks.sqlite3")).unwrap();
     let mut old_completed = record(root.path(), 1, TaskStatus::Completed);
-    old_completed.task.created_at = 50;
+    old_completed.task.created_at = 100;
     old_completed.task.total = Some(1000);
     old_completed.task.downloaded = 1000;
     old_completed.task.details.completed_at = Some(900);
@@ -583,6 +583,25 @@ fn today_stats_aggregates_completed_tasks_by_completed_at_without_limit() {
     paused.task.details.completed_at = Some(2_000);
     store.insert(&paused).unwrap();
 
+    let recent = store
+        .query_history_with_options(
+            "",
+            Some(TaskStatus::Completed),
+            1,
+            4,
+            0,
+            history::HistoryOptions {
+                skip_file_checks: true,
+                by_completion: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(recent.items.len(), 2);
+    assert_eq!(recent.items[0].task.id, resumed_today.task.id);
+    assert!(recent
+        .items
+        .iter()
+        .all(|item| item.file_state == "unchecked"));
     let stats = store.today_stats(1_000).unwrap();
     assert_eq!(stats.completed_count, 1);
     assert_eq!(stats.downloaded_bytes, 2048);

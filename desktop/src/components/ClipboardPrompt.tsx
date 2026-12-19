@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Link, X } from "lucide-react";
@@ -23,27 +23,29 @@ function open(suggestion: LinkSuggestion) {
  * 窗口打开或切回前台时识别剪贴板里的 GitHub 链接，在顶部提示下载；
  * 另外在非输入区域按 Ctrl+V 会直接带着链接打开新建下载。
  */
-export function ClipboardPrompt({ enabled }: { enabled: boolean }) {
+export const ClipboardPrompt = memo(function ClipboardPrompt({ enabled }: { enabled: boolean }) {
   const [suggestion, setSuggestion] = useState<LinkSuggestion | null>(null);
+  const generation = useRef(0);
   const checking = useRef(false);
 
   const check = useCallback(async () => {
     if (!enabled || !isTauri() || checking.current) return;
     checking.current = true;
+    const id = generation.current;
     try {
       const result = await request<ClipboardResult>("clipboard", {
         known: seen,
         manual: false,
       });
       // 序号没变说明内容没变，保留当前横幅状态。
-      if (result.sequence === seen) return;
+      if (generation.current !== id || result.sequence === seen) return;
       seen = result.sequence;
       const next = result.suggestion;
       setSuggestion(next && next.source !== draftSource() ? next : null);
     } catch {
       // 剪贴板被其他程序占用等情况，安静跳过。
     } finally {
-      checking.current = false;
+      if (generation.current === id) checking.current = false;
     }
   }, [enabled]);
 
@@ -69,6 +71,8 @@ export function ClipboardPrompt({ enabled }: { enabled: boolean }) {
       });
     return () => {
       disposed = true;
+      generation.current++;
+      checking.current = false;
       unlisten?.();
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisible);
@@ -76,6 +80,7 @@ export function ClipboardPrompt({ enabled }: { enabled: boolean }) {
   }, [enabled, check]);
 
   useEffect(() => {
+    let cancelled = false;
     const keydown = (event: KeyboardEvent) => {
       if (
         !(event.ctrlKey || event.metaKey) ||
@@ -96,18 +101,22 @@ export function ClipboardPrompt({ enabled }: { enabled: boolean }) {
             known: null,
             manual: true,
           });
+          if (cancelled) return;
           seen = result.sequence;
           setSuggestion(null);
           if (result.suggestion) open(result.suggestion);
           else notify("剪贴板里没有识别到 GitHub 仓库、版本页或附件链接");
         } catch (error) {
-          notify(String(error), "error");
+          if (!cancelled) notify(String(error), "error");
         }
       })();
     };
     document.addEventListener("keydown", keydown);
-    return () => document.removeEventListener("keydown", keydown);
-  }, []);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("keydown", keydown);
+    };
+  }, [enabled]);
 
   if (!suggestion) return null;
   const text = describeSuggestion(suggestion);
@@ -141,4 +150,4 @@ export function ClipboardPrompt({ enabled }: { enabled: boolean }) {
       </Button>
     </div>
   );
-}
+});

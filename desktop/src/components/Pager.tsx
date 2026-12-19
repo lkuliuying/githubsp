@@ -60,6 +60,7 @@ export function Pager({
         <label className="pager-size">
           每页
           <select
+            disabled={disabled}
             aria-label="每页显示条数"
             value={pageSize}
             onChange={(event) => {

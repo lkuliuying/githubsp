@@ -17,7 +17,7 @@ import {
   dismissMessage,
   navigate,
   request,
-  useWorkspace,
+  useWorkspaceSelector,
 } from "./lib/api";
 import { Navigation } from "./components/Navigation";
 import { ClipboardPrompt } from "./components/ClipboardPrompt";
@@ -25,7 +25,7 @@ import { TooltipHost } from "./components/Tooltip";
 import { setThemeMode, useAppearance } from "./lib/appearance";
 import { PageHost } from "./components/PageHost";
 import { Button } from "./components/ui/button";
-import { Busy, useConfirm, useJob } from "./components/common";
+import { Busy, useConfirm, useJob, useReducedMotion } from "./components/common";
 import { Queue } from "./views/Queue";
 import { NewDownload } from "./views/NewDownload";
 import { MySoftware } from "./views/MySoftware";
@@ -38,18 +38,36 @@ const pages = {
   settings: Settings,
 };
 export function App() {
-  const { snapshot, info, view, connected, error, message } = useWorkspace();
+  const { info, view, connected, error, message, entries, reduceMotion, closeToTray, clipboardDetect, hasSnapshot } =
+    useWorkspaceSelector(({ snapshot, info, view, connected, error, message }) => ({
+      info, view, connected, error, message,
+      entries: snapshot?.notices,
+      reduceMotion: snapshot?.settings.reduceMotion,
+      closeToTray: snapshot?.settings.closeToTray,
+      clipboardDetect: snapshot?.settings.clipboardDetect,
+      hasSnapshot: !!snapshot,
+    }));
   const { dark } = useAppearance();
   const [notices, showNotices] = useState(false);
-  const [systemReduced, setSystemReduced] = useState(
-    () => matchMedia("(prefers-reduced-motion: reduce)").matches,
-  );
+  const reduced = useReducedMotion(!!reduceMotion || !!info?.systemReduceMotion);
   useEffect(() => {
-    const media = matchMedia("(prefers-reduced-motion: reduce)");
-    const changed = () => setSystemReduced(media.matches);
-    media.addEventListener("change", changed);
-    return () => media.removeEventListener("change", changed);
-  }, []);
+    if (!notices) return;
+    const outside = (event: PointerEvent) => {
+      if (!(event.target instanceof Element && event.target.closest(".notice-panel, [aria-controls=notice-panel]")))
+        showNotices(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      showNotices(false);
+      document.querySelector<HTMLElement>("[aria-controls=notice-panel]")?.focus();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [notices]);
   useEffect(() => showNotices(false), [view]);
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
@@ -78,18 +96,6 @@ export function App() {
     return () => controller.abort();
   }, [connectionAttempt]);
   useEffect(() => {
-    document.documentElement.classList.toggle(
-      "reduce-motion",
-      !!snapshot?.settings.reduceMotion ||
-        !!info?.systemReduceMotion ||
-        systemReduced,
-    );
-  }, [
-    snapshot?.settings.reduceMotion,
-    info?.systemReduceMotion,
-    systemReduced,
-  ]);
-  useEffect(() => {
     if (!message || message.kind === "error") return;
     const timer = setTimeout(dismissMessage, 6000);
     return () => clearTimeout(timer);
@@ -109,10 +115,6 @@ export function App() {
     document.addEventListener("keydown", keydown);
     return () => document.removeEventListener("keydown", keydown);
   }, []);
-  const reduced =
-    !!snapshot?.settings.reduceMotion ||
-    !!info?.systemReduceMotion ||
-    systemReduced;
   return (
     <div className="app-shell">
       <Navigation reduced={reduced} />
@@ -132,10 +134,13 @@ export function App() {
               variant="ghost"
               size="icon"
               aria-label="通知"
+              aria-expanded={notices}
+              aria-controls="notice-panel"
+              aria-haspopup="dialog"
               onClick={() => showNotices(!notices)}
             >
               <Bell size={15} />
-              {!!snapshot?.notices.length && <i className="notification-dot" />}
+              {!!entries?.length && <i className="notification-dot" />}
             </Button>
             <span className="titlebar-separator" />
             {isTauri() && (
@@ -161,12 +166,12 @@ export function App() {
                   size="icon"
                   className="window-close"
                   aria-label={
-                    snapshot?.settings.closeToTray ? "关闭到托盘" : "退出"
+                    closeToTray ? "关闭到托盘" : "退出"
                   }
                   onClick={() =>
                     run(async () => {
                       if (
-                        hasUnsavedSettings() &&
+                        !closeToTray && hasUnsavedSettings() &&
                         !(await confirm(
                           "关闭前放弃未保存的设置？",
                           "下载进度仍会保存；未保存的设置更改会丢失。",
@@ -197,9 +202,9 @@ export function App() {
           </div>
         )}
         <ClipboardPrompt
-          enabled={!!snapshot && snapshot.settings.clipboardDetect !== false}
+          enabled={hasSnapshot && clipboardDetect !== false}
         />
-        {!snapshot && isTauri() && !error ? (
+        {!hasSnapshot && isTauri() && !error ? (
           <Busy text="正在连接…" />
         ) : (
           <PageHost view={view} pages={pages} />
@@ -228,7 +233,7 @@ export function App() {
         </div>
       )}
       {notices && (
-        <aside className="notice-panel">
+        <aside className="notice-panel" id="notice-panel" role="dialog" aria-label="通知">
           <header>
             <h2>通知</h2>
             <Button
@@ -240,10 +245,10 @@ export function App() {
               <X size={16} />
             </Button>
           </header>
-          {snapshot?.notices.length ? (
+          {entries?.length ? (
             <>
               <div className="notice-list">
-                {snapshot.notices.map((notice) => (
+                {entries.map((notice) => (
                   <button
                     key={notice.id}
                     onClick={() => {

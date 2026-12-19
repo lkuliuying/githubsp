@@ -1,3 +1,4 @@
+import { memo } from "react";
 // 侧边栏滑块的弹簧动画在 useSpringThumb 里，改编自 yetone/magpie（MIT），见 THIRD_PARTY_NOTICES.md。
 import {
   Download,
@@ -17,7 +18,7 @@ const items = [
   { view: "settings", label: "设置", icon: Settings },
 ] as const;
 
-export function Navigation({ reduced }: { reduced: boolean }) {
+export const Navigation = memo(function Navigation({ reduced }: { reduced: boolean }) {
   const { view, unfinished, updates } = useWorkspaceSelector((workspace) => {
     const snap = workspace.snapshot;
     return {
@@ -66,4 +67,4 @@ export function Navigation({ reduced }: { reduced: boolean }) {
       </nav>
     </aside>
   );
-}
+});

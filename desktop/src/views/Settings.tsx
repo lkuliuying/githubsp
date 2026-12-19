@@ -1,6 +1,7 @@
 import appIcon from "@/assets/app-icon.svg";
 import { PageHeader, usePageActiveRef } from "@/components/PageActivity";
 import {
+  memo,
   createContext,
   useContext,
   useEffect,
@@ -29,9 +30,9 @@ import {
 } from "lucide-react";
 import { notify, request, useWorkspaceSelector } from "@/lib/api";
 import {
-  limitMegabytes,
+  sameNetwork,
+  showLimit,
   parseLimit,
-  settingsFingerprint,
   type Settings as SettingsModel,
   type TokenStatus,
   type UpdateResult,
@@ -101,6 +102,7 @@ function Preference({
 }
 
 function SettingToggle({
+  disabled,
   title,
   description,
   checked,
@@ -108,6 +110,7 @@ function SettingToggle({
 }: {
   title: string;
   description?: string;
+  disabled: boolean;
   checked: boolean;
   onChange(value: boolean): void;
 }) {
@@ -121,6 +124,7 @@ function SettingToggle({
           <label key={String(value)}>
             <input
               type="radio"
+              disabled={disabled}
               name={id}
               checked={checked === value}
               onChange={() => onChange(value)}
@@ -323,15 +327,12 @@ function MirrorList({
   );
 }
 
-/** 限速输入框里显示的 MB/s，最多 3 位小数（存储单位是 KiB/s，换算会带出很长的小数）。 */
-const showLimit = (kib: number) =>
-  String(Number(limitMegabytes(kib).toFixed(3)));
 let networkDirtyFlag = false;
 /** 只有网络设置需要手动保存；其余设置改完即保存。 */
 export function hasUnsavedSettings() {
   return networkDirtyFlag;
 }
-export function Settings() {
+export const Settings = memo(function Settings() {
   const visible = usePageActiveRef();
   const { info, settingsSnapshot, connected } = useWorkspaceSelector(
     (workspace) => ({
@@ -339,11 +340,6 @@ export function Settings() {
       connected: workspace.connected,
       settingsSnapshot: workspace.snapshot?.settings ?? null,
     }),
-    (prev, next) =>
-      prev.connected === next.connected &&
-      prev.info === next.info &&
-      settingsFingerprint(prev.settingsSnapshot) ===
-        settingsFingerprint(next.settingsSnapshot),
   );
   const [draft, setDraft] = useState<SettingsModel | null>(settingsSnapshot);
   const [limit, setLimit] = useState(
@@ -370,23 +366,25 @@ export function Settings() {
   const zoom = useZoom();
   const appearance = useAppearance();
   // 推送来的设置（例如另一处修改）同步到界面；没保存的网络改动保留。
-  const pushed = settingsFingerprint(settingsSnapshot);
   useEffect(() => {
     if (!settingsSnapshot || pending.current) return;
     saved.current = settingsSnapshot;
-    setDraft((old) =>
-      old && networkDirtyFlag
-        ? { ...settingsSnapshot, network: old.network }
-        : settingsSnapshot,
-    );
+    const editingPattern = document.activeElement?.id === "global-pattern";
+    setDraft((old) => {
+      if (!old) return settingsSnapshot;
+      return {
+        ...settingsSnapshot,
+        network: networkDirtyFlag ? old.network : settingsSnapshot.network,
+        watchAssetPattern: editingPattern ? old.watchAssetPattern : settingsSnapshot.watchAssetPattern,
+      };
+    });
     if (document.activeElement?.id !== "speed-limit")
       setLimit(showLimit(settingsSnapshot.limitKib));
-  }, [pushed]);
+  }, [settingsSnapshot, saveState]);
   const networkDirty =
     !!draft &&
     !!saved.current &&
-    JSON.stringify(draft.network ?? {}) !==
-      JSON.stringify(saved.current.network ?? {});
+    !sameNetwork(draft.network, saved.current.network);
   useEffect(() => {
     networkDirtyFlag = networkDirty;
   }, [networkDirty]);
@@ -397,15 +395,16 @@ export function Settings() {
     const work = queue.current.then(async () => {
       const base = saved.current ?? settingsSnapshot!;
       const next = { ...base, ...patch };
+      let success = false;
       try {
         await request("saveSettings", { settings: next });
         saved.current = next;
-        if (active.current) setSaveState("saved");
+        success = true;
         return true;
       } catch (error) {
         notify(error instanceof Error ? error.message : String(error), "error");
         if (active.current) {
-          setSaveState("idle");
+          if (patch.limitKib !== undefined) setLimit(showLimit(base.limitKib));
           setDraft((old) =>
             old
               ? { ...base, network: patch.network ? base.network : old.network }
@@ -415,6 +414,9 @@ export function Settings() {
         return false;
       } finally {
         pending.current--;
+        if (!pending.current && active.current) {
+          setSaveState(success ? "saved" : "idle");
+        }
       }
     });
     queue.current = work;
@@ -435,6 +437,7 @@ export function Settings() {
   }
   function saveLimit() {
     const current = saved.current?.limitKib ?? 0;
+    if (limit.trim() === showLimit(current)) return;
     try {
       const value = parseLimit(limit, current);
       if (value !== current) field("limitKib", value);
@@ -482,6 +485,7 @@ export function Settings() {
     });
   const clearGithubToken = () =>
     run(async () => {
+      if (!(await confirm("清除 GitHub Token？", "将从系统凭据库移除令牌，后续请求将使用匿名访问。", "清除"))) return;
       const res = await request<{ status: TokenStatus }>("setGithubToken", {
         token: null,
       });
@@ -551,6 +555,7 @@ export function Settings() {
             <label className="settings-search">
               <Search size={15} aria-hidden="true" />
               <input
+                disabled={!connected}
                 type="search"
                 aria-label="搜索设置"
                 placeholder="搜索设置"
@@ -559,6 +564,7 @@ export function Settings() {
               />
               {query && (
                 <button
+                  disabled={!connected}
                   type="button"
                   aria-label="清除设置搜索"
                   onClick={() => filterSettings("")}
@@ -576,6 +582,7 @@ export function Settings() {
             >
               {settingsTabs.map(([key, label, Icon]) => (
                 <button
+                  disabled={!connected}
                   key={key}
                   type="button"
                   id={`settings-tab-${key}`}
@@ -603,18 +610,21 @@ export function Settings() {
               >
                 <SettingsGroup title="窗口与通知">
                   <SettingToggle
+                    disabled={!connected}
                     checked={draft.closeToTray}
                     onChange={(v) => field("closeToTray", v)}
                     title="关闭窗口后保留在托盘"
                     description="下载和自动检查会在应用运行期间继续。"
                   />
                   <SettingToggle
+                    disabled={!connected}
                     checked={draft.backgroundCompletionNotice}
                     onChange={(v) => field("backgroundCompletionNotice", v)}
                     title="后台下载完成提醒"
                     description="窗口未处于前台时，显示下载完成提醒。"
                   />
                   <SettingToggle
+                    disabled={!connected}
                     checked={draft.clipboardDetect ?? true}
                     onChange={(v) => field("clipboardDetect", v)}
                     title="识别剪贴板中的 GitHub 链接"
@@ -629,6 +639,7 @@ export function Settings() {
                     keywords="主题 深色 暗色 夜间 浅色 外观 跟随系统"
                   >
                     <select
+                      disabled={!connected}
                       id="theme-mode"
                       value={appearance.mode}
                       onChange={(event) => setThemeMode(event.target.value as ThemeMode)}
@@ -646,6 +657,7 @@ export function Settings() {
                     <div className="accent-swatches" role="radiogroup" aria-label="主题色">
                       {ACCENTS.map(([key, label]) => (
                         <button
+                          disabled={!connected}
                           key={key}
                           type="button"
                           role="radio"
@@ -667,6 +679,7 @@ export function Settings() {
                     keywords="字体 字号 大小 缩放 放大 看不清"
                   >
                     <select
+                      disabled={!connected}
                       id="ui-zoom"
                       value={zoom}
                       onChange={(event) => setZoom(Number(event.target.value))}
@@ -679,6 +692,7 @@ export function Settings() {
                     </select>
                   </Preference>
                   <SettingToggle
+                    disabled={!connected}
                     checked={draft.reduceMotion}
                     onChange={(v) => field("reduceMotion", v)}
                     title="减少界面动效"
@@ -699,6 +713,7 @@ export function Settings() {
                     keywords="限速 MB/s"
                   >
                     <Input
+                      disabled={!connected}
                       id="speed-limit"
                       inputMode="decimal"
                       value={limit}
@@ -722,7 +737,7 @@ export function Settings() {
                     <select
                       id="connections"
                       value={draft.connections ?? 4}
-                      disabled={busy}
+                      disabled={busy || !connected}
                       onChange={(event) =>
                         field("connections", Number(event.target.value))
                       }
@@ -747,7 +762,7 @@ export function Settings() {
                     <select
                       id="max-concurrent-downloads"
                       value={draft.maxConcurrentDownloads ?? 1}
-                      disabled={busy}
+                      disabled={busy || !connected}
                       onChange={(e) =>
                         field("maxConcurrentDownloads", Number(e.target.value))
                       }
@@ -762,6 +777,7 @@ export function Settings() {
                 </SettingsGroup>
                 <SettingsGroup title="附件选择">
                   <SettingToggle
+                    disabled={!connected}
                     checked={draft.autoMatchPlatform}
                     onChange={(v) => field("autoMatchPlatform", v)}
                     title="自动勾选匹配的附件"
@@ -784,7 +800,7 @@ export function Settings() {
                     <select
                       id="proxy-mode"
                       value={draft.network?.proxyMode ?? "direct"}
-                      disabled={busy}
+                      disabled={busy || !connected}
                       onChange={(event) =>
                         edit("network", {
                           proxyUrl: "",
@@ -809,7 +825,7 @@ export function Settings() {
                     >
                       <Input
                         id="proxy-url"
-                        disabled={busy}
+                        disabled={busy || !connected}
                         value={draft.network.proxyUrl}
                         onChange={(event) =>
                           edit("network", {
@@ -830,7 +846,7 @@ export function Settings() {
                   >
                     <MirrorList
                       value={draft.network?.mirrors ?? []}
-                      disabled={busy}
+                      disabled={busy || !connected}
                       onChange={(mirrors) =>
                         edit("network", {
                           proxyMode: "direct",
@@ -841,12 +857,12 @@ export function Settings() {
                       }
                     />
                   </Preference>
-                  {networkDirty && (
+                  {networkDirty && !searching && (
                     <div className="settings-row settings-apply" role="status">
                       <span>网络设置有改动，点击保存立即生效。</span>
                       <Button
                         variant="ghost"
-                        disabled={busy}
+                        disabled={busy || !connected}
                         onClick={() =>
                           edit("network", saved.current?.network)
                         }
@@ -878,6 +894,10 @@ export function Settings() {
                     <div className="input-row">
                       <Input
                         id="github-pat-input"
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && !event.nativeEvent.isComposing && tokenInput.trim())
+                            void saveGithubToken();
+                        }}
                         type="password"
                         autoComplete="off"
                         disabled={busy || !connected}
@@ -928,6 +948,7 @@ export function Settings() {
               >
                 <SettingsGroup title="检查">
                   <SettingToggle
+                    disabled={!connected}
                     checked={draft.autoCheck}
                     onChange={(v) => field("autoCheck", v)}
                     title="自动检查新版本"
@@ -935,6 +956,7 @@ export function Settings() {
                   />
                   <Preference title="检查间隔" htmlFor="check-interval">
                     <select
+                      disabled={!connected}
                       id="check-interval"
                       value={draft.watchIntervalMs}
                       onChange={(e) =>
@@ -954,6 +976,7 @@ export function Settings() {
                     </select>
                   </Preference>
                   <SettingToggle
+                    disabled={!connected}
                     checked={draft.watchNotifications}
                     onChange={(v) => field("watchNotifications", v)}
                     title="发现新版本时提醒"
@@ -961,11 +984,13 @@ export function Settings() {
                 </SettingsGroup>
                 <SettingsGroup title="新版本">
                   <SettingToggle
+                    disabled={!connected}
                     checked={draft.watchIncludePrerelease}
                     onChange={(v) => field("watchIncludePrerelease", v)}
                     title="包含预发布版本"
                   />
                   <SettingToggle
+                    disabled={!connected}
                     checked={draft.watchAutoDownload}
                     onChange={(v) => field("watchAutoDownload", v)}
                     title="自动下载新版本"
@@ -973,6 +998,7 @@ export function Settings() {
                   />
                   <Preference title="自动下载附件" htmlFor="asset-mode">
                     <select
+                      disabled={!connected}
                       id="asset-mode"
                       value={draft.watchAssetMode}
                       onChange={(e) =>
@@ -990,6 +1016,7 @@ export function Settings() {
                     htmlFor="global-pattern"
                   >
                     <Input
+                      disabled={!connected}
                       id="global-pattern"
                       placeholder="*windows*x64*.zip"
                       value={draft.watchAssetPattern}
@@ -1011,6 +1038,7 @@ export function Settings() {
               >
                 <SettingsGroup title="权限">
                   <SettingToggle
+                    disabled={!connected}
                     title="允许本机 Agent 使用 GitHubSP"
                     description="让本机的 AI 助手通过插件查询版本、添加下载。开启后需重启应用，关闭立即生效。"
                     checked={draft.agent?.enabled ?? false}
@@ -1032,7 +1060,7 @@ export function Settings() {
                       value={(draft.agent?.allowedDirectories ?? []).filter(
                         (value) => value.trim(),
                       )}
-                      disabled={busy}
+                      disabled={busy || !connected}
                       onChange={(allowedDirectories) =>
                         field("agent", {
                           enabled: draft.agent?.enabled ?? false,
@@ -1056,7 +1084,7 @@ export function Settings() {
                   >
                     <Button
                       size="sm"
-                      disabled={busy}
+                      disabled={busy || !connected}
                       onClick={() =>
                         run(() => request("openDirectory", { taskId: null }))
                       }
@@ -1072,7 +1100,7 @@ export function Settings() {
                   >
                     <Button
                       size="sm"
-                      disabled={busy}
+                      disabled={busy || !connected}
                       onClick={() =>
                         run(async () => {
                           const path = await request<string | null>(
@@ -1104,12 +1132,12 @@ export function Settings() {
                       <Input
                         id="migration-directory"
                         value={target}
-                        disabled={!info?.migrationAllowed || busy}
+                        disabled={!connected || !info?.migrationAllowed || busy}
                         onChange={(e) => setTarget(e.target.value)}
                         placeholder="选择一个新的空文件夹"
                       />
                       <Button
-                        disabled={!info?.migrationAllowed || busy}
+                        disabled={!connected || !info?.migrationAllowed || busy}
                         aria-label="浏览迁移目标"
                         onClick={() =>
                           run(async () => {
@@ -1130,13 +1158,13 @@ export function Settings() {
                           type="checkbox"
                           checked={keep}
                           onChange={(e) => setKeep(e.target.checked)}
-                          disabled={busy || !info?.migrationAllowed}
+                          disabled={!connected || busy || !info?.migrationAllowed}
                         />
                         将原目录作为备份保留
                       </label>
                       <Button
                         disabled={
-                          !info?.migrationAllowed ||
+                          !connected || !info?.migrationAllowed ||
                           busy ||
                           !target.trim() ||
                           networkDirty
@@ -1226,7 +1254,7 @@ export function Settings() {
                     />
                     <Button
                       size="sm"
-                      disabled={busy}
+                      disabled={busy || !connected}
                       onClick={() =>
                         run(async () => {
                           const revision = settingsEpoch.current;
@@ -1245,6 +1273,7 @@ export function Settings() {
                     </Button>
                   </Preference>
                   <SettingToggle
+                    disabled={!connected}
                     checked={draft.logEnabled}
                     onChange={(v) => field("logEnabled", v)}
                     title="记录本地诊断日志"
@@ -1256,7 +1285,7 @@ export function Settings() {
                   >
                     <Button
                       size="sm"
-                      disabled={busy}
+                      disabled={busy || !connected}
                       onClick={() =>
                         run(async () => {
                           const text = await request<string>("diagnostics");
@@ -1274,7 +1303,7 @@ export function Settings() {
                     description="查看本应用使用的开源项目和许可。"
                     keywords="MIT 协议 版权 关于与许可"
                   >
-                    <Button size="sm" onClick={() => setAbout(true)}>
+                    <Button size="sm" disabled={!connected} onClick={() => setAbout(true)}>
                       关于与许可
                       <ExternalLink size={13} />
                     </Button>
@@ -1299,6 +1328,7 @@ export function Settings() {
             <Button onClick={() => setUpdate(null)}>关闭</Button>
             {update?.latestRelease && (
               <Button
+                disabled={!connected}
                 variant="default"
                 onClick={() => {
                   setUpdate(null);
@@ -1335,6 +1365,7 @@ export function Settings() {
           <pre className="license-text">{notices}</pre>
         </details>
         <Button
+          disabled={!connected}
           variant="ghost"
           onClick={() =>
             run(() =>
@@ -1350,4 +1381,4 @@ export function Settings() {
       </Modal>
     </section>
   );
-}
+});

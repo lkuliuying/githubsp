@@ -1,5 +1,5 @@
 import { PageHeader, usePageActive } from "@/components/PageActivity";
-import { useEffect, useMemo, useRef, useState, type Ref } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import {
   ArrowDownToLine,
   ArrowDown,
@@ -20,7 +20,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { navigate, notify, request, useWorkspace, useWorkspaceSelector } from "@/lib/api";
+import { navigate, notify, request, useWorkspaceSelector } from "@/lib/api";
 import {
   bytes,
   date,
@@ -71,9 +71,12 @@ const verificationLabels: Record<string, string> = {
 /** 失败原因优先显示分类后的说明，其次是原始错误。 */
 const failureText = (task: Task) => task.failure?.message || task.error || "";
 
-export function Queue() {
+export const Queue = memo(function Queue() {
   const visible = usePageActive();
-  const { snapshot, connected } = useWorkspace();
+  const { snapshot, connected } = useWorkspaceSelector(
+    ({ snapshot, connected }) => ({ snapshot, connected }),
+    (prev, next) => prev.connected === next.connected && (!visible || prev.snapshot === next.snapshot),
+  );
   const [filter, setFilter] = useState<Filter>("unfinished");
   const [query, setQuery] = useState("");
   const [selection, select] = useState<string | null>(null);
@@ -106,6 +109,7 @@ export function Queue() {
         .then((value) => {
           if (!cancelled) {
             setHistory(value);
+            if (page > value.page) setPage(value.page);
             setHistoryError("");
           }
         })
@@ -225,6 +229,9 @@ export function Queue() {
   }, [snapshot?.tasks]);
   // 未完成列表在前端分页；已完成列表由后端按页返回。
   const listPage = clampPage(page, visibleTasks.length, pageSize);
+  useEffect(() => {
+    if (filter !== "done" && page > listPage) setPage(listPage);
+  }, [filter, page, listPage]);
   const pagedTasks = visibleTasks.slice((listPage - 1) * pageSize, listPage * pageSize);
   // 只有在不搜索时、本页至少两个排队任务才能拖动；排队任务在列表里是连续的一段。
   const sortable = query
@@ -324,14 +331,21 @@ export function Queue() {
       {task.filename}
     </button>
   );
+  const openRow = (event: React.MouseEvent<HTMLElement>) => {
+    event.currentTarget
+      .closest(".task-row-main")
+      ?.querySelector<HTMLButtonElement>(".task-name-button")
+      ?.click();
+  };
   const origin = (task: Task, when?: number) => (
     <span className="task-origin">
-      {task.repository || "GitHub Release"}
-      {task.tag && <> · {task.tag}</>}
+      <span>{task.repository || "GitHub Release"}{task.tag && ` · ${task.tag}`}</span>
       {when && (
         <>
           {" · "}
-          <time title={date(when)}>{relativeTime(when)}</time>
+          <time title={new Date(when).toLocaleString("zh-CN")} onClick={openRow}>
+            {relativeTime(when)}
+          </time>
         </>
       )}
     </span>
@@ -340,7 +354,7 @@ export function Queue() {
   const inspector = (task: Task) => (
     <TaskInspector
       task={task}
-      busy={busy}
+      busy={busy || !connected}
       closeRef={detailClose}
       onClose={closeDetails}
       onAct={act}
@@ -377,7 +391,7 @@ export function Queue() {
             <span>
               <i className="live-dot" />
               <strong>
-                <RollingNumber value={tasks.filter((t) => running(t.status)).length} />
+                <RollingNumber value={tasks.filter((t) => running(t.status) && t.status !== "waiting_network").length} />
               </strong>
               正在处理
             </span>
@@ -394,7 +408,7 @@ export function Queue() {
               <SpeedLimitPopover settings={snapshot.settings} disabled={!connected} />
             )}
           </div>
-          <Button variant="default" onClick={() => navigate("new")}>
+          <Button variant="default" aria-label="新建下载" onClick={() => navigate("new")}>
             <ArrowDownToLine size={16} />
             <span className="collapsible-label">新建下载</span>
           </Button>
@@ -463,7 +477,7 @@ export function Queue() {
                     </button>
                   ))}
                 </div>
-                <Button
+                {doneStatus === "completed" && <Button
                   size="sm"
                   variant="ghost"
                   disabled={!connected || busy || !snapshot?.completedTasks}
@@ -484,7 +498,7 @@ export function Queue() {
                 >
                   <Trash2 size={13} />
                   清空记录
-                </Button>
+                </Button>}
               </>
             ) : (
               <>
@@ -685,7 +699,7 @@ export function Queue() {
                     </div>
                     <TaskProgress task={task} />
                     {task.status === "failed" && failureText(task) && (
-                      <div className="task-row-note is-danger" title={failureText(task)}>
+                      <div className="task-row-note is-danger" onClick={openRow} title={failureText(task)}>
                         {failureText(task)}
                       </div>
                     )}
@@ -788,7 +802,7 @@ export function Queue() {
       </div>
     </section>
   );
-}
+});
 
 /** 队列顶部的快速下载：附件链接直接加入队列，仓库地址转到新建下载挑选版本。 */
 function QuickDownload() {
@@ -814,7 +828,7 @@ function QuickDownload() {
       }
       if (!target) {
         // 还没有用过任何保存位置时，转到新建下载选择目录。
-        openRepository(text, false);
+        openRepository(detected.lines.join("\n"), false);
         setText("");
         return;
       }
@@ -903,7 +917,7 @@ function TaskInspector({
   run(fn: () => Promise<unknown>): Promise<void>;
 }) {
   const confirm = useConfirm();
-  const { snapshot } = useWorkspace();
+  const diagnostics = useWorkspaceSelector(({ snapshot }) => snapshot?.diagnostics);
   const finished = terminal(selected.status);
   return (
     <aside
@@ -979,6 +993,7 @@ function TaskInspector({
         <dd className="detail-copyable">
           <span className="break-all">{selected.finalPath ?? selected.directory}</span>
           <CopyButton
+            disabled={busy}
             text={selected.finalPath ?? selected.directory}
             variant="ghost"
             size="icon"
@@ -1029,7 +1044,7 @@ function TaskInspector({
                 }}
               >
                 <option value="">自动选择</option>
-                {routeOptions(snapshot).map((option) => (
+                {routeOptions({ diagnostics: diagnostics ?? [] }).map((option) => (
                   <option key={option.id} value={option.id}>
                     {option.name}
                   </option>

@@ -51,6 +51,15 @@ pub enum Request {
     UpdateDetail {
         id: u64,
     },
+    SkipRelease {
+        repository: String,
+        release_id: u64,
+        skip: bool,
+    },
+    AssetPreference {
+        repository: String,
+        preference: githubsp_lib::selection::AssetPreference,
+    },
     UpdateAction {
         id: u64,
         action: String,
@@ -111,6 +120,8 @@ pub enum Request {
         page: u32,
         #[serde(default)]
         page_size: Option<u32>,
+        check_files: Option<bool>,
+        by_completion: Option<bool>,
     },
     TodayStats {
         since_ms: u64,
@@ -583,13 +594,19 @@ pub async fn dispatch(
             status,
             page,
             page_size,
+            check_files,
+            by_completion,
         } => {
             let result: HistoryPage = manager
-                .history_sized(
+                .history_with_options(
                     query,
                     status,
                     page,
                     page_size.map_or(githubsp_lib::history::PAGE_SIZE, |size| size as usize),
+                    githubsp_lib::history::HistoryOptions {
+                        skip_file_checks: check_files == Some(false),
+                        by_completion: by_completion.unwrap_or(false),
+                    },
                 )
                 .await
                 .map_err(|e| e.to_string())?;
@@ -702,6 +719,15 @@ pub async fn dispatch(
                 .import_watchlist(manifest, directory, policy, fingerprint)
                 .await
         }
+        Request::AssetPreference {
+            repository,
+            preference,
+        } => manager.asset_preference(repository, preference).await,
+        Request::SkipRelease {
+            repository,
+            release_id,
+            skip,
+        } => manager.skip_release(repository, release_id, skip).await,
         Request::UpdateAction { id, action } => manager.update_action(id, action).await,
         Request::ProjectLabels {
             repository,
@@ -879,6 +905,29 @@ mod tests {
             json!({"type":"history","query":"","page":1,"status":"invalid"})
         )
         .is_err());
+    }
+
+    #[test]
+    fn desktop_history_keeps_legacy_defaults_and_accepts_rail_options() {
+        let history = |data| serde_json::from_value::<Request>(data).unwrap();
+        assert!(matches!(
+            history(json!({"type":"history","query":"","page":1})),
+            Request::History {
+                check_files: None,
+                by_completion: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            history(
+                json!({"type":"history","query":"","page":1,"checkFiles":false,"byCompletion":true})
+            ),
+            Request::History {
+                check_files: Some(false),
+                by_completion: Some(true),
+                ..
+            }
+        ));
     }
 
     #[test]

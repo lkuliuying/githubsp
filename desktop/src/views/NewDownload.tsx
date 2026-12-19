@@ -2,7 +2,7 @@ import { PageHeader, usePageActive, usePageActiveRef } from "@/components/PageAc
 import { AssetPreferenceFields } from "@/components/AssetPreferenceFields";
 import { Markdown } from "@/components/Markdown";
 import { downloadDraft, openRepository } from "@/lib/navigation";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -15,7 +15,7 @@ import {
   Package,
   RefreshCw,
 } from "lucide-react";
-import { navigate, notify, request, useWorkspace } from "@/lib/api";
+import { navigate, notify, request, useWorkspaceSelector } from "@/lib/api";
 import { detectSource, sourceArchiveUrl } from "@/lib/source";
 import { pasteSource } from "@/lib/pasteSource";
 import {
@@ -87,18 +87,31 @@ function platform(name: string) {
         : "other";
 }
 
-export function NewDownload() {
+export const NewDownload = memo(function NewDownload() {
   const visible = usePageActiveRef();
-  const { snapshot, connected } = useWorkspace();
+  const { snapshot, connected } = useWorkspaceSelector(
+    ({ snapshot, connected }) => ({ snapshot, connected }),
+    (a, b) => a.connected === b.connected &&
+      a.snapshot?.lastDirectory === b.snapshot?.lastDirectory &&
+      a.snapshot?.settings === b.snapshot?.settings &&
+      a.snapshot?.diagnostics === b.snapshot?.diagnostics &&
+      a.snapshot?.favorites === b.snapshot?.favorites &&
+      a.snapshot?.watchState === b.snapshot?.watchState,
+  );
   const [source, setSource] = useState(draft.source);
   const [autoload, setAutoload] = useState(draft.autoload);
   const detected = detectSource(source);
   const mode = detected.kind === "links" ? "direct" : "repository";
   const repository = detected.kind === "repository" ? detected.lines[0] : "";
   const urls = detected.kind === "links" ? detected.lines.join("\n") : "";
-  const changeSource = (value: string) => {
+  const changeSource = (value: string, shouldLoad = false) => {
     draft.source = value;
     setSource(value);
+    draft.autoload = shouldLoad;
+    setAutoload(shouldLoad);
+    setResults(null);
+    setRelease(null);
+    setNotes(false);
     epoch.current++;
     browseEpoch.current++;
     setCatalog(null);
@@ -118,6 +131,7 @@ export function NewDownload() {
   const [includePrerelease, setPrerelease] = useState(false);
   const [filter, setFilter] = useState("all");
   const [notes, setNotes] = useState(false);
+  const preferenceRepo = useRef("");
   const [preference, setPreference] = useState<AssetPreference>(defaultPreference);
   const [recommendation, setRecommendation] = useState<Recommendation | null>(null);
   const [selectionError, setSelectionError] = useState<string | null>(null);
@@ -134,24 +148,28 @@ export function NewDownload() {
   const pageVisible = usePageActive();
   useEffect(() => {
     const open = (event: Event) => {
-      setSource((event as CustomEvent<string>).detail);
-      setAutoload(draft.autoload);
-      setCatalog(null);
-      setSelected([]);
-      setBrowseError(null);
-      setPreview(null);
-      epoch.current++;
-      browseEpoch.current++;
+      changeSource((event as CustomEvent<string>).detail, draft.autoload);
     };
     window.addEventListener("githubsp:repository", open);
     return () => window.removeEventListener("githubsp:repository", open);
   }, []);
   useEffect(() => {
-    if (!autoload || !connected) return;
+    if (!directory && snapshot?.lastDirectory) setDirectory(snapshot.lastDirectory);
+  }, [snapshot?.lastDirectory]);
+  useEffect(() => {
+    if (snapshot && route && !routeOptions(snapshot).some((option) => option.id === route)) {
+      setRoute("");
+      draft.route = "";
+      epoch.current++;
+      setPreview(null);
+    }
+  }, [snapshot?.diagnostics, route]);
+  useEffect(() => {
+    if (!autoload || !connected || busy) return;
     setAutoload(false);
     draft.autoload = false;
     if (detected.kind === "repository") load();
-  }, [autoload, connected, source]);
+  }, [autoload, connected, source, busy]);
   const release = catalog?.releases.find((r) => r.id === releaseId);
   const projectRule = catalog
     ? snapshot?.watchState.repositories[catalog.repository.toLowerCase()]?.rule
@@ -219,7 +237,11 @@ export function NewDownload() {
         if (!more) {
           const first = next.releases[0];
           setRelease(first?.id ?? null);
-          setPreference(snapshot?.watchState.repositories[next.repository.toLowerCase()]?.rule.preference ?? defaultPreference);
+          const repo = next.repository.toLowerCase();
+          if (repo !== preferenceRepo.current) {
+            preferenceRepo.current = repo;
+            setPreference(snapshot?.watchState.repositories[repo]?.rule.preference ?? defaultPreference);
+          }
           setSelected([]);
         }
       } catch (error) {
@@ -490,14 +512,7 @@ export function NewDownload() {
                             const repository = catalog.repository;
                             if (!snapshot?.favorites.some(favorite => favorite.repository.toLowerCase() === repository.toLowerCase()))
                               await request("favoriteAdd", { input: `https://github.com/${repository}` });
-                            await request("watchRule", { repository, rule: {
-                              includePrerelease: projectRule?.includePrerelease ?? false,
-                              autoDownload: projectRule?.autoDownload ?? false,
-                              autoDownloadOverride: projectRule?.autoDownloadOverride ?? false,
-                              assetPattern: projectRule?.assetPattern ?? null,
-                              downloadDirectory: projectRule?.downloadDirectory ?? null,
-                              preference,
-                            } });
+                            await request("assetPreference", { repository, preference });
                             notify("项目下载偏好已保存", "success");
                           })}>
                           {snapshot?.favorites.some(favorite => favorite.repository.toLowerCase() === catalog.repository.toLowerCase()) ? "保存项目偏好" : "关注并保存偏好"}
@@ -759,6 +774,7 @@ export function NewDownload() {
               disabled={busy || !valid.length || !!results}
               onClick={() =>
                 run(async () => {
+                  const revision = epoch.current;
                   const result = await request<{
                     items: BatchItem[];
                     snapshot: Snapshot;
@@ -767,7 +783,7 @@ export function NewDownload() {
                     directory: preview!.preflight.directory,
                     route: route || null,
                   });
-                  if (!active.current) return;
+                  if (!active.current || revision !== epoch.current) return;
                   if (result.items.every((item) => item.status === "created")) {
                     setPreview(null);
                     notify(
@@ -815,10 +831,12 @@ export function NewDownload() {
               {item.taskId && item.status === "duplicate" && (
                 <Button
                   size="sm"
+                  disabled={busy || !connected}
                   onClick={() =>
-                    run(() =>
-                      request("action", { id: item.taskId, action: "resume" }),
-                    )
+                    run(async () => {
+                      await request("action", { id: item.taskId, action: "resume" });
+                      notify("已继续原任务", "success");
+                    })
                   }
                 >
                   继续原任务
@@ -835,4 +853,4 @@ export function NewDownload() {
       </Modal>
     </section>
   );
-}
+});

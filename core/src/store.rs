@@ -395,7 +395,29 @@ impl Store {
         page_size: usize,
         revision: u64,
     ) -> Result<HistoryPage> {
-        if !history::PAGE_SIZE_RANGE.contains(&page_size) {
+        self.query_history_with_options(
+            query,
+            status,
+            page,
+            page_size,
+            revision,
+            Default::default(),
+        )
+    }
+
+    pub fn query_history_with_options(
+        &mut self,
+        query: &str,
+        status: Option<TaskStatus>,
+        page: u32,
+        page_size: usize,
+        revision: u64,
+        options: history::HistoryOptions,
+    ) -> Result<HistoryPage> {
+        // 侧栏只展示最近完成的四项，普通分页仍沿用 5–100 的契约。
+        let recent =
+            options.by_completion && status == Some(TaskStatus::Completed) && page_size == 4;
+        if !history::PAGE_SIZE_RANGE.contains(&page_size) && !recent {
             return Err(DownloadError::new(
                 ErrorKind::InvalidInput,
                 "每页条数需为 5–100",
@@ -428,8 +450,13 @@ impl Store {
         let last = total.div_ceil(page_size).max(1).min(u32::MAX as usize) as u32;
         let page = page.min(last);
         let offset = i64::from(page - 1) * page_size as i64;
+        let order = if options.by_completion {
+            "COALESCE(CAST(json_extract(payload, '$.task.completedAt') AS INTEGER), created_at)"
+        } else {
+            "created_at"
+        };
         let records = {
-            let mut statement = transaction.prepare(&format!("SELECT id,created_at,payload,status,search_text,queue_position FROM tasks{predicate} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?"))?;
+            let mut statement = transaction.prepare(&format!("SELECT id,created_at,payload,status,search_text,queue_position FROM tasks{predicate} ORDER BY {order} DESC,id DESC LIMIT ? OFFSET ?"))?;
             parameters.push((page_size as i64).into());
             parameters.push(offset.into());
             let mut rows = statement.query(rusqlite::params_from_iter(&parameters))?;
@@ -442,7 +469,10 @@ impl Store {
         transaction.commit()?;
         // 文件系统查询在读事务结束后执行，避免慢磁盘持续占用 WAL 读快照。
         Ok(HistoryPage {
-            items: records.into_iter().map(history::entry).collect(),
+            items: records
+                .into_iter()
+                .map(|task| history::entry(task, !options.skip_file_checks))
+                .collect(),
             total,
             page,
             page_size,
