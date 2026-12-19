@@ -210,7 +210,6 @@ export interface Bootstrap {
   version: string;
   migrationAllowed: boolean;
   systemReduceMotion: boolean;
-  micaSupported: boolean;
   locationState: { message: string | null; pending: unknown } | null;
 }
 export interface Asset {

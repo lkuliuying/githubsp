@@ -376,31 +376,20 @@ impl Drop for Instance {
     }
 }
 
-fn set_dwm(hwnd: HWND, attribute: i32, value: i32) -> bool {
-    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-    // HWND 由 Tauri 持有，DWM 在调用期间同步读取属性值。
+pub fn enable_rounded_frame(hwnd: HWND) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
+    let value = DWMWCP_ROUND;
+    // DWM 同步读取圆角偏好，Win10 不支持该属性时保留系统默认边框。
     unsafe {
         DwmSetWindowAttribute(
             hwnd,
-            attribute as u32,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
             std::ptr::from_ref(&value).cast(),
             std::mem::size_of_val(&value) as u32,
         ) == 0
     }
-}
-
-pub fn enable_notice_frame(hwnd: HWND) -> bool {
-    use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
-    set_dwm(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND)
-}
-
-pub fn enable_mica(hwnd: HWND) -> bool {
-    use windows_sys::Win32::Graphics::Dwm::{DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE};
-    // 圆角属性从 Win11 开始支持。早期 Win11 与 window-vibrancy 一样使用旧属性。
-    const DWMWA_MICA_EFFECT: i32 = 1029;
-    enable_notice_frame(hwnd)
-        && (set_dwm(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW)
-            || set_dwm(hwnd, DWMWA_MICA_EFFECT, 1))
 }
 
 /// 系统“显示动画”关闭时返回 true；结果在进程内缓存。

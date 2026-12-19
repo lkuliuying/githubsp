@@ -19,10 +19,15 @@ export function useWideLayout(ref: RefObject<HTMLElement>) {
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
+    let lastWide: boolean | undefined;
     const measure = () => {
       // 页面被隐藏时宽度为 0，保留上一次的结果，切回来时不闪动。
-      if (element.clientWidth > 0)
-        setWide(element.clientWidth >= RAIL_MIN_WIDTH);
+      const width = element.clientWidth;
+      if (!width) return;
+      const next = width >= RAIL_MIN_WIDTH;
+      if (next === lastWide) return;
+      lastWide = next;
+      setWide(next);
     };
     measure();
     const observer = new ResizeObserver(measure);

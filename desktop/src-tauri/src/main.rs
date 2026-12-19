@@ -7,11 +7,12 @@ mod service;
 mod system_actions;
 
 use service::Service;
-use std::sync::{atomic::Ordering, Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use tauri::window::{ProgressBarState, ProgressBarStatus};
 use tauri::{Emitter, Manager};
-
-struct MicaSupported(bool);
 
 fn main() {
     if let Err(error) = run() {
@@ -131,13 +132,16 @@ fn run_with_startup(startup: platform::Startup) -> Result<(), Box<dyn std::error
     }
     let service = tauri::async_runtime::block_on(Service::start(directory, locations.clone()))?;
     let api = service.clone();
+    let main_loaded = AtomicBool::new(false);
+    let last_maximized = AtomicBool::new(false);
     let app = tauri::Builder::default()
         .manage(service.clone())
         .invoke_handler(tauri::generate_handler![commands::dispatch])
-        .on_page_load(|webview, payload| {
-            // 等页面应用本地外观后再显示透明窗口，避免首屏闪白。
+        .on_page_load(move |webview, payload| {
+            // 首屏应用外观后再显示，后续重载不能唤起隐藏到托盘的窗口。
             if webview.label() == "main"
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+                && !main_loaded.swap(true, Ordering::Relaxed)
             {
                 show_main(webview.app_handle());
             }
@@ -146,11 +150,12 @@ fn run_with_startup(startup: platform::Startup) -> Result<(), Box<dyn std::error
             let handle = app.handle().clone();
             *activation.lock().map_err(|_| "窗口激活状态异常")? = Some(handle.clone());
             install_tray(app.handle())?;
-            let mica = app
+            if let Some(hwnd) = app
                 .get_webview_window("main")
                 .and_then(|window| window.hwnd().ok())
-                .is_some_and(|hwnd| platform::enable_mica(hwnd.0));
-            app.manage(MicaSupported(mica));
+            {
+                platform::enable_rounded_frame(hwnd.0);
+            }
             // 窗口和服务就绪后才把迁移标记为已投入使用。
             if let Some(locations) = &locations {
                 locations.mark_started()?;
@@ -191,7 +196,13 @@ fn run_with_startup(startup: platform::Startup) -> Result<(), Box<dyn std::error
             stream_state(handle, api.clone());
             Ok(())
         })
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
+            if matches!(event, tauri::WindowEvent::Resized(_)) && window.label() == "main" {
+                let current = window.is_maximized().unwrap_or(false);
+                if let Some(maximized) = maximized_change(&last_maximized, current) {
+                    let _ = window.emit_to("main", "window-maximized", maximized);
+                }
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let state = window.state::<Arc<Service>>();
@@ -238,6 +249,20 @@ fn run_with_startup(startup: platform::Startup) -> Result<(), Box<dyn std::error
         }
     });
     Ok(())
+}
+
+fn maximized_change(last: &AtomicBool, current: bool) -> Option<bool> {
+    (last.swap(current, Ordering::Relaxed) != current).then_some(current)
+}
+
+#[test]
+fn resizing_only_reports_maximize_and_restore_transitions() {
+    let last = AtomicBool::new(false);
+    let events: Vec<_> = [false, false, true, true, false, false]
+        .into_iter()
+        .filter_map(|current| maximized_change(&last, current))
+        .collect();
+    assert_eq!(events, [true, false]);
 }
 
 fn show_main(app: &tauri::AppHandle) {
@@ -436,7 +461,7 @@ fn show_notice(app: &tauri::AppHandle) {
         let _ = window.set_theme(theme);
         #[cfg(windows)]
         let shown = window.hwnd().map(|hwnd| {
-            platform::enable_notice_frame(hwnd.0);
+            platform::enable_rounded_frame(hwnd.0);
             use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
             // HWND 来自仍由 Tauri 持有的提醒窗口，返回值仅表示此前是否可见。
             unsafe {
@@ -471,7 +496,7 @@ fn show_notice(app: &tauri::AppHandle) {
         Ok(window) => {
             #[cfg(windows)]
             if let Ok(hwnd) = window.hwnd() {
-                platform::enable_notice_frame(hwnd.0);
+                platform::enable_rounded_frame(hwnd.0);
             }
             if let Ok(Some(monitor)) = window.primary_monitor() {
                 let scale = monitor.scale_factor();

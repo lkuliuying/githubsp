@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { AnimatePresence, domMax, LazyMotion, motion, MotionConfig } from "motion/react";
 import {
   POPOVER_VARIANTS, SPRING_SNAPPY, TOAST_VARIANTS, transitionThemeWithCircle, useOverlayMotion,
@@ -20,6 +20,7 @@ import {
   connect,
   dismissMessage,
   navigate,
+  notify,
   request,
   useWorkspaceSelector,
 } from "./lib/api";
@@ -59,10 +60,46 @@ export function App() {
   );
 }
 
+function MaximizeButton() {
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    const window = getCurrentWindow();
+    // 先订阅再查询，避免迟到的初始值覆盖更新的窗口事件。
+    let initializing = true;
+    const listener = window.listen<boolean>("window-maximized", ({ payload }) => {
+      initializing = false;
+      setMaximized(payload);
+    }).catch(() => undefined);
+    void listener.then(() => window.isMaximized()).then((value) => {
+      if (initializing) setMaximized(value);
+    }).catch(() => undefined);
+    return () => {
+      initializing = false;
+      void listener.then((unlisten) => unlisten?.());
+    };
+  }, []);
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      className="window-control"
+      aria-label={maximized ? "还原" : "最大化"}
+      onClick={() => getCurrentWindow().toggleMaximize().catch(error => notify(String(error), "error"))}
+    >
+      {maximized ? (
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true">
+          <path d="M3 3.5V2a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H8.5" />
+          <rect x="1" y="3.5" width="7.5" height="7.5" rx="1" />
+        </svg>
+      ) : <Square size={12} />}
+    </Button>
+  );
+}
+
 function Shell({ reduced }: { reduced: boolean }) {
-  const { info, view, connected, error, message, entries, closeToTray, clipboardDetect, hasSnapshot } =
-    useWorkspaceSelector(({ snapshot, info, view, connected, error, message }) => ({
-      info, view, connected, error, message,
+  const { view, connected, error, message, entries, closeToTray, clipboardDetect, hasSnapshot } =
+    useWorkspaceSelector(({ snapshot, view, connected, error, message }) => ({
+      view, connected, error, message,
       entries: snapshot?.notices,
       closeToTray: snapshot?.settings.closeToTray,
       clipboardDetect: snapshot?.settings.clipboardDetect,
@@ -73,11 +110,6 @@ function Shell({ reduced }: { reduced: boolean }) {
   const [notices, showNotices] = useState(false);
   const toastMotion = useOverlayMotion(TOAST_VARIANTS);
   const noticeMotion = useOverlayMotion(POPOVER_VARIANTS);
-  useLayoutEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle("has-mica", isTauri() && !!info?.micaSupported);
-    return () => root.classList.remove("has-mica");
-  }, [info?.micaSupported]);
   useEffect(() => {
     const root = document.documentElement;
     const sync = (focused: boolean) => root.classList.toggle("is-unfocused", !focused);
@@ -115,24 +147,6 @@ function Shell({ reduced }: { reduced: boolean }) {
     };
   }, [notices]);
   useEffect(() => showNotices(false), [view]);
-  const [maximized, setMaximized] = useState(false);
-  useEffect(() => {
-    if (!isTauri()) return;
-    const window = getCurrentWindow();
-    const sync = () =>
-      void window.isMaximized().then(setMaximized, () => undefined);
-    sync();
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void window.onResized(sync).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, []);
   const [connectionAttempt, setConnectionAttempt] = useState(0);
   const confirm = useConfirm();
   const { run } = useJob();
@@ -218,24 +232,11 @@ function Shell({ reduced }: { reduced: boolean }) {
                   size="icon"
                   className="window-control"
                   aria-label="最小化"
-                  onClick={() => run(() => getCurrentWindow().minimize())}
+                  onClick={() => getCurrentWindow().minimize().catch(error => notify(String(error), "error"))}
                 >
                   <Minus size={15} />
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="window-control"
-                  aria-label={maximized ? "还原" : "最大化"}
-                  onClick={() => run(() => getCurrentWindow().toggleMaximize())}
-                >
-                  {maximized ? (
-                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true">
-                      <path d="M3 3.5V2a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H8.5" />
-                      <rect x="1" y="3.5" width="7.5" height="7.5" rx="1" />
-                    </svg>
-                  ) : <Square size={12} />}
-                </Button>
+                <MaximizeButton />
                 <Button
                   variant="ghost"
                   size="icon"

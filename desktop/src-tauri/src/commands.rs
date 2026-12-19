@@ -529,7 +529,6 @@ pub async fn dispatch(
                 "migrationAllowed": migration_allowed,
                 "locationState": location_state,
                 "systemReduceMotion": platform::system_reduce_motion(),
-                "micaSupported": app.state::<crate::MicaSupported>().0,
             }));
         }
         Request::Snapshot => manager.snapshot().await,

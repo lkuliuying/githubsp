@@ -534,13 +534,6 @@ input[type="checkbox"]:focus-visible {
   user-select: none;
   -webkit-app-region: drag;
 }
-:root.has-mica {
-  background: transparent;
-  --surface-shell: rgb(237 240 245 / 76%);
-}
-:root.has-mica.dark {
-  --surface-shell: rgb(28 29 33 / 80%);
-}
 .main-workspace > .loading {
   flex: 1;
 }
