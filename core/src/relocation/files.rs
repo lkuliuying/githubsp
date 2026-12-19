@@ -129,6 +129,7 @@ fn managed_names(root: &Path) -> Result<Vec<PathBuf>> {
     let mut entries = Vec::new();
     for name in ["tasks.sqlite3", "tasks.sqlite3-wal", "tasks.sqlite3-shm"] {
         match fs::symlink_metadata(root.join(name)) {
+            Ok(metadata) if metadata.is_dir() => (),
             Ok(_) => entries.push(PathBuf::from(name)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.into()),
@@ -140,10 +141,11 @@ fn managed_names(root: &Path) -> Result<Vec<PathBuf>> {
             for child in children {
                 let child = child?;
                 // 只管理既有 SQLite 备份，未知文件和子目录不参与删除。
-                if child
-                    .path()
-                    .extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("sqlite3"))
+                if !child.file_type()?.is_dir()
+                    && child
+                        .path()
+                        .extension()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("sqlite3"))
                 {
                     entries.push(Path::new("backups").join(child.file_name()));
                 }
@@ -197,7 +199,7 @@ fn publish(file: tempfile::NamedTempFile, path: &Path, replace: bool) -> Result<
             MoveFileExW, SetFileAttributesW, FILE_ATTRIBUTE_NORMAL, MOVEFILE_REPLACE_EXISTING,
             MOVEFILE_WRITE_THROUGH,
         };
-        let temporary = file.into_temp_path();
+        let mut temporary = file.into_temp_path();
         let wide = |path: &Path| {
             path.as_os_str()
                 .encode_wide()
@@ -218,6 +220,7 @@ fn publish(file: tempfile::NamedTempFile, path: &Path, replace: bool) -> Result<
         {
             return Err(std::io::Error::last_os_error().into());
         }
+        temporary.disable_cleanup(true);
     }
     #[cfg(not(windows))]
     {

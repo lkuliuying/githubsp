@@ -213,6 +213,8 @@ enum Mode {
     BadRange,
     Truncated,
     Html,
+    SplitHtml,
+    DoubleEncoding,
     BadDigest,
     Retry,
     RateLimit,
@@ -350,7 +352,10 @@ async fn serve(
                 .await;
             return;
         }
-        let digest = if matches!(mode, Mode::NoDigest | Mode::PartialNoValidator) {
+        let digest = if matches!(
+            mode,
+            Mode::NoDigest | Mode::PartialNoValidator | Mode::SplitHtml
+        ) {
             None
         } else if mode == Mode::BadDigest {
             Some(format!("sha256:{}", "0".repeat(64)))
@@ -442,6 +447,10 @@ async fn serve(
         let _ = socket.write_all(format!("HTTP/1.1 429 Too Many Requests\r\n{retry}Content-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await;
         return;
     }
+    if is_probe && mode == Mode::NoMetadata && data.is_empty() {
+        let _=socket.write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        return;
+    }
     if mode == Mode::Html {
         let body = b"<!doctype html><html>gateway error</html>";
         let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await;
@@ -501,8 +510,19 @@ async fn serve(
             data.len()
         ));
     }
+    if mode == Mode::DoubleEncoding {
+        headers.push_str("Content-Encoding: IDENTITY\r\nContent-Encoding: gzip\r\n");
+    }
     headers.push_str("\r\n");
     if socket.write_all(headers.as_bytes()).await.is_err() {
+        return;
+    }
+    if !is_probe && mode == Mode::SplitHtml {
+        let _ = socket.write_all(b"<").await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let mut rest = vec![b' '; body.len() - 1];
+        rest[..5].copy_from_slice(b"html>");
+        let _ = socket.write_all(&rest).await;
         return;
     }
     if !is_probe && mode == Mode::Corrupt {
@@ -1003,12 +1023,31 @@ async fn integrity_failure_discards_persisted_progress_before_resume() {
 }
 
 #[tokio::test]
+async fn empty_range_probe_without_metadata_retries_full_request() {
+    let fixture = Fixture::new(Mode::NoMetadata, 0).await;
+    let probe = fixture
+        .network
+        .probe(
+            fixture.network.routes[0].clone(),
+            &parse_release_url(SOURCE).unwrap(),
+            None,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!probe.range_supported);
+    assert_eq!(*fixture.requests.lock().unwrap(), ["0-524287", "full"]);
+}
+
+#[tokio::test]
 async fn rejects_invalid_responses_and_corrupt_content() {
     for mode in [
         Mode::IgnoreRange,
         Mode::BadRange,
         Mode::Truncated,
         Mode::Html,
+        Mode::SplitHtml,
+        Mode::DoubleEncoding,
         Mode::BadDigest,
         Mode::ChangedEtag,
         Mode::Timeout,
@@ -1925,6 +1964,19 @@ async fn update_center_preserves_cursor_dispositions_labels_downloads_and_backup
         )
         .await
         .unwrap();
+    let db = rusqlite::Connection::open(&database).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_ledger BEFORE UPDATE ON settings WHEN NEW.key='update_ledger' BEGIN SELECT RAISE(ABORT,'redundant ledger write'); END;").unwrap();
+    manager
+        .update_watch_release(
+            favorite.clone(),
+            entry.clone(),
+            false,
+            Some(release(2, "v2")),
+        )
+        .await
+        .unwrap();
+    db.execute_batch("DROP TRIGGER reject_ledger").unwrap();
+    drop(db);
     let first = manager
         .update_page(Some(baseline.next_cursor.clone()), 10, None, false)
         .await
@@ -1977,6 +2029,14 @@ async fn update_center_preserves_cursor_dispositions_labels_downloads_and_backup
     let state = manager.snapshot().await.unwrap();
     assert!(!state.watch_state.is_unread(&state.favorites[0]));
     assert_eq!(
+        state
+            .watch_state
+            .entry("test/repo")
+            .unwrap()
+            .skipped_release_ids,
+        [200]
+    );
+    assert_eq!(
         manager
             .update_page(None, 10, None, false)
             .await
@@ -2027,6 +2087,9 @@ async fn update_center_preserves_cursor_dispositions_labels_downloads_and_backup
             .group,
         "开发工具"
     );
+    reopened.remove_favorite("test/repo".into()).await.unwrap();
+    let state = reopened.update_action(id, "unskip".into()).await.unwrap();
+    assert!(state.watch_state.entry("test/repo").is_none());
     reopened.shutdown().await.unwrap();
 }
 

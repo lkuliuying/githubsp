@@ -16,7 +16,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -124,9 +124,10 @@ fn github_input(input: &str) -> String {
 }
 struct Resolution {
     release: Release,
-    expires_at: u64,
+    expires_at: Instant,
 }
 struct Bridge {
+    waits: Semaphore,
     service: Arc<Service>,
     resolutions: Mutex<BTreeMap<String, Resolution>>,
 }
@@ -218,38 +219,53 @@ fn pipe(name: &str, first: bool) -> std::io::Result<NamedPipeServer> {
     }
 }
 
-pub fn start(service: Arc<Service>) -> Result<(), String> {
+pub fn start(service: Arc<Service>) -> Result<tokio::task::JoinHandle<()>, String> {
     let name = pipe_name(&service.directory)?;
     let mut listener = pipe(&name, true).map_err(|e| format!("无法启动本机 Agent 接口：{e}"))?;
     let mut stop = service.agent_stop.subscribe();
     let bridge = Arc::new(Bridge {
         service,
+        waits: Semaphore::new(8),
         resolutions: Mutex::new(BTreeMap::new()),
     });
-    tokio::spawn(async move {
+    Ok(tokio::spawn(async move {
         let slots = Arc::new(Semaphore::new(16));
-        loop {
-            tokio::select! { _ = stop.changed() => break, result = listener.connect() => if result.is_err() { break; } }
-            let next = match pipe(&name, false) {
-                Ok(next) => next,
-                Err(error) => {
-                    crate::log::write("error", &format!("Agent 接口停止监听：{error}"));
-                    break;
+        let mut clients = tokio::task::JoinSet::new();
+        while !*stop.borrow_and_update() {
+            let connected = tokio::select! {
+                _=stop.changed()=>break,
+                Some(_)=clients.join_next()=>continue,
+                result=listener.connect()=>result,
+            };
+            let next = loop {
+                match pipe(&name, false) {
+                    Ok(next) => break next,
+                    Err(error) => {
+                        crate::log::write("warn", &format!("Agent 接口重建失败，正在重试：{error}"))
+                    }
                 }
+                tokio::select! {_=stop.changed()=>{clients.shutdown().await;return;},_=tokio::time::sleep(Duration::from_millis(250))=>()}
             };
             let client = std::mem::replace(&mut listener, next);
+            if let Err(error) = connected {
+                crate::log::write("warn", &format!("Agent 连接失败，已重新监听：{error}"));
+                continue;
+            }
             let Ok(permit) = slots.clone().try_acquire_owned() else {
+                tokio::select! {
+                    _=stop.changed()=>break,
+                    _=tokio::time::timeout(Duration::from_millis(250),connection(client,None))=>()
+                }
                 continue;
             };
             let bridge = bridge.clone();
-            let mut stop = bridge.service.agent_stop.subscribe();
-            tokio::spawn(async move {
+            clients.spawn(async move {
                 let _permit = permit;
-                tokio::select! { _ = stop.changed() => (), _ = connection(client, bridge) => () }
+                connection(client, Some(bridge)).await;
             });
         }
-    });
-    Ok(())
+        clients.shutdown().await;
+    }))
 }
 
 fn parse_request(input: &str) -> Result<(String, Request), Value> {
@@ -264,7 +280,7 @@ fn parse_request(input: &str) -> Result<(String, Request), Value> {
     Ok((envelope.id, request))
 }
 
-async fn connection(client: NamedPipeServer, bridge: Arc<Bridge>) {
+async fn connection(client: NamedPipeServer, bridge: Option<Arc<Bridge>>) {
     let (read, mut write) = tokio::io::split(client);
     let mut input = String::new();
     let result = tokio::time::timeout(
@@ -275,8 +291,11 @@ async fn connection(client: NamedPipeServer, bridge: Arc<Bridge>) {
     if !matches!(result, Ok(Ok(_))) || input.len() as u64 > MAX_REQUEST || !input.ends_with('\n') {
         return;
     }
-    let response = match parse_request(&input) {
-        Ok((id, request)) => {
+    let response = match (parse_request(&input), bridge) {
+        (Ok((id, _)), None) => {
+            json!({"version":1,"id":id,"ok":false,"error":"Agent 连接已满，请稍后重试"})
+        }
+        (Ok((id, request)), Some(bridge)) => {
             let result =
                 tokio::time::timeout(Duration::from_secs(90), bridge.dispatch(request)).await;
             match result {
@@ -287,16 +306,32 @@ async fn connection(client: NamedPipeServer, bridge: Arc<Bridge>) {
                 }
             }
         }
-        Err(error) => error,
+        (Err(error), _) => error,
     };
-    let Ok(mut bytes) = serde_json::to_vec(&response) else {
-        return;
-    };
-    if bytes.len() > MAX_RESPONSE {
-        return;
+    let bytes = response_bytes(&response);
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        write.write_all(&bytes).await?;
+        write.flush().await
+    })
+    .await;
+}
+
+fn response_bytes(response: &Value) -> Vec<u8> {
+    let mut bytes = response.to_string().into_bytes();
+    if bytes.len() >= MAX_RESPONSE {
+        let error = json!({"version":1,"id":response["id"],"ok":false,"error":"响应超过 2 MiB，请缩小查询范围"});
+        bytes = error.to_string().into_bytes();
     }
     bytes.push(b'\n');
-    let _ = tokio::time::timeout(Duration::from_secs(5), write.write_all(&bytes)).await;
+    bytes
+}
+
+async fn allowed_async(directory: &Path, settings: &AgentSettings) -> Result<PathBuf, String> {
+    let directory = directory.to_owned();
+    let settings = settings.clone();
+    tokio::task::spawn_blocking(move || allowed(&directory, &settings))
+        .await
+        .map_err(|e| format!("目录检查异常：{e}"))?
 }
 
 fn allowed(directory: &Path, settings: &AgentSettings) -> Result<PathBuf, String> {
@@ -345,6 +380,10 @@ impl Bridge {
             timeout_ms,
         } = request
         {
+            let _wait = self
+                .waits
+                .try_acquire()
+                .map_err(|_| "等待请求已满，请稍后重试")?;
             if timeout_ms > 30_000 {
                 return Err("等待时长上限为 30000 毫秒".into());
             }
@@ -352,6 +391,9 @@ impl Bridge {
             let mut changed = service.state.clone();
             let mut stop = service.agent_stop.subscribe();
             loop {
+                if *stop.borrow_and_update() {
+                    return Err("GitHubSP 正在退出".into());
+                }
                 let task = {
                     let _guard = service.gate.read().await;
                     if service.closing.load(Ordering::Acquire) {
@@ -434,7 +476,8 @@ impl Bridge {
                 .map_err(|e| e.to_string())?,
                 "preview" | "import" => {
                     let directory =
-                        allowed(&directory.ok_or("导入必须重新选择本机允许目录")?, settings)?;
+                        allowed_async(&directory.ok_or("导入必须重新选择本机允许目录")?, settings)
+                            .await?;
                     let input = manifest.ok_or("缺少 JSON 关注清单")?;
                     let policy = policy.ok_or("缺少 keep/replace 导入策略")?;
                     if action == "preview" {
@@ -475,38 +518,42 @@ impl Bridge {
             )
             .map_err(|e| e.to_string())?,
             Request::Update { id, action } => {
-                if action != "detail" {
+                let detail = action == "detail";
+                if !detail {
                     service
                         .manager
                         .update_action(id, action)
                         .await
                         .map_err(|e| e.to_string())?;
                 }
-                serde_json::to_value(
-                    service
-                        .manager
-                        .update_event(id)
-                        .await
-                        .map_err(|e| e.to_string())?,
-                )
-                .map_err(|e| e.to_string())?
+                let mut event = service
+                    .manager
+                    .update_event(id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if !detail {
+                    event.notes = None;
+                }
+                serde_json::to_value(event).map_err(|e| e.to_string())?
             }
             Request::ProjectLabels {
                 repository,
                 group,
                 tags,
             } => {
-                service
+                let repository = githubsp_lib::source::parse_resource(&github_input(&repository))
+                    .and_then(|r| r.repository())
+                    .map_err(|e| e.to_string())?;
+                let state = service
                     .manager
                     .project_labels(repository.clone(), group, tags)
                     .await
                     .map_err(|e| e.to_string())?;
-                let state = service
-                    .manager
-                    .snapshot()
-                    .await
-                    .map_err(|e| e.to_string())?;
-                json!({"repository":repository,"entry":state.watch_state.entry(&repository)})
+                let entry = state
+                    .watch_state
+                    .entry(&repository)
+                    .ok_or("收藏项目不存在")?;
+                json!({"repository":repository,"entry":public_watch_entry(entry,state.settings.watch_auto_download)?})
             }
             Request::Status => {
                 json!({"version":env!("CARGO_PKG_VERSION"),"protocolVersion":1,"queueRevision":snapshot.queue_revision,"allowedDirectories":settings.allowed_directories,"runtime":"desktop","running":true})
@@ -519,9 +566,18 @@ impl Bridge {
             } => {
                 let page = service
                     .catalog
-                    .browse(&github_input(&input), 1, include_prerelease)
+                    .browse(
+                        &github_input(&input),
+                        u32::from(include_prerelease),
+                        include_prerelease,
+                    )
+                    .await;
+                service
+                    .manager
+                    .refresh_api_status(&service.catalog)
                     .await
                     .map_err(|e| e.to_string())?;
+                let page = page.map_err(|e| e.to_string())?;
                 let release = page
                     .releases
                     .into_iter()
@@ -549,7 +605,7 @@ impl Bridge {
                 visible.notes = visible.notes.chars().take(16_000).collect();
                 let response = json!({"resolutionId":id,"expiresAt":expires_at,"repository":page.repository,"release":visible,"notesTruncated":visible.notes.len() < release.notes.len(),"recommendation":recommendation});
                 let mut cache = self.resolutions.lock().await;
-                cache.retain(|_, item| item.expires_at > now_ms());
+                cache.retain(|_, item| item.expires_at > Instant::now());
                 if cache.len() >= 128 {
                     return Err("解析缓存已满，请稍后重试".into());
                 }
@@ -557,7 +613,7 @@ impl Bridge {
                     id,
                     Resolution {
                         release,
-                        expires_at,
+                        expires_at: Instant::now() + Duration::from_secs(600),
                     },
                 );
                 response
@@ -568,13 +624,13 @@ impl Bridge {
                 directory,
                 request_key,
             } => {
-                let directory = allowed(&directory, settings)?;
+                let directory = allowed_async(&directory, settings).await?;
                 let release = self
                     .resolutions
                     .lock()
                     .await
                     .get(&resolution_id)
-                    .filter(|item| item.expires_at > now_ms())
+                    .filter(|item| item.expires_at > Instant::now())
                     .map(|item| item.release.clone())
                     .ok_or("解析结果已过期或服务已重启；先用原请求键查询任务，未创建时重新解析")?;
                 let asset = release
@@ -629,7 +685,7 @@ impl Bridge {
                     .task(id.clone())
                     .await
                     .map_err(|e| e.to_string())?;
-                allowed(&task.directory, settings)?;
+                allowed_async(&task.directory, settings).await?;
                 let action = match action.as_str() {
                     "pause" => Action::Pause,
                     "resume" => Action::Resume,
@@ -666,7 +722,7 @@ impl Bridge {
                         .as_ref()
                         .and_then(|rule| rule.download_directory.as_deref())
                     {
-                        allowed(directory, settings)?;
+                        allowed_async(directory, settings).await?;
                     }
                 }
                 if ["add", "rule", "check"].contains(&action.as_str()) {
@@ -697,14 +753,15 @@ impl Bridge {
                             target.automatic(snapshot.settings.watch_auto_download)
                         };
                         if automatic {
-                            allowed(
+                            allowed_async(
                                 target
                                     .download_directory
                                     .as_deref()
                                     .or_else(|| snapshot.last_directory.as_deref().map(Path::new))
                                     .ok_or("自动下载尚未选择保存目录")?,
                                 settings,
-                            )?;
+                            )
+                            .await?;
                         }
                     }
                 }
@@ -767,6 +824,17 @@ impl Bridge {
 mod tests {
     use super::*;
     #[test]
+    fn response_limit_includes_newline_and_keeps_request_id() {
+        let mut response = json!({"id":"k","ok":true,"result":""});
+        let n = MAX_RESPONSE - response.to_string().len();
+        response["result"] = Value::String("a".repeat(n - 1));
+        assert_eq!(response_bytes(&response).len(), MAX_RESPONSE);
+        response["result"] = Value::String("a".repeat(n));
+        let error: Value = serde_json::from_slice(&response_bytes(&response)).unwrap();
+        assert_eq!(error["id"], "k");
+        assert_eq!(error["ok"], false);
+    }
+    #[test]
     fn malformed_parameters_keep_request_id() {
         let Err(error) =
             parse_request(r#"{"version":1,"id":"match","request":{"op":"tasks","page":"oops"}}"#)
@@ -806,6 +874,23 @@ mod tests {
         assert!(allowed(&root, &settings).is_ok());
         assert!(allowed(&sibling, &settings).is_err());
         assert!(allowed(Path::new("downloads"), &settings).is_err());
+    }
+    #[tokio::test]
+    async fn shutdown_releases_listener_even_before_first_accept() {
+        let root = tempfile::tempdir().unwrap();
+        let store = githubsp_lib::store::Store::open(&root.path().join("tasks.sqlite3")).unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.agent.enabled = true;
+        settings.agent.allowed_directories.push(root.path().into());
+        store.set_json("preferences", &settings).unwrap();
+        store.close().unwrap();
+        let service = Service::start(root.path().into(), None).await.unwrap();
+        assert!(service.agent_error.get().is_none());
+        tokio::time::timeout(Duration::from_secs(3), service.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(pipe(&pipe_name(root.path()).unwrap(), true).is_ok());
     }
     #[tokio::test]
     async fn private_named_pipe_can_bind_and_reject_second_owner() {

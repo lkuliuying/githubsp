@@ -41,7 +41,7 @@ impl NetworkSettings {
             .iter()
             .filter_map(|value| mirror_url(value))
             .map(|url| {
-                let host = url.host_str().unwrap_or_default().to_owned();
+                let host = url[url::Position::BeforeHost..url::Position::AfterPort].to_owned();
                 let path = url.path().trim_matches('/');
                 let id = if path.is_empty() {
                     format!("mirror:{host}")

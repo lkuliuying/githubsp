@@ -493,9 +493,26 @@ async fn batch_preview_partial_creation_and_favorites() {
         ["valid", "duplicate", "invalid"]
     );
     assert_eq!(preview.known_size, 1024);
+    assert!(preview.items[1]
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("本批次"));
     // 带标签的直链不调用 API：界面提供的大小直接计入，未提供且没有线路时留到下载时确定。
     let tagged = "https://github.com/test/repo/releases/download/v1.2.0/app-x64.exe".to_owned();
     let other = "https://github.com/test/repo/releases/download/v1.2.0/other.zip".to_owned();
+    let known = crate::intake::preview(
+        &manager,
+        &catalog,
+        vec![tagged.clone(), other.clone()],
+        &[(tagged.clone(), 4096), (other.clone(), 1024)]
+            .into_iter()
+            .collect(),
+        root.path(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(known.preflight.required, Some(9216));
     let hinted = crate::intake::preview(
         &manager,
         &catalog,
@@ -520,13 +537,14 @@ async fn batch_preview_partial_creation_and_favorites() {
     let checked = crate::intake::preview(
         &manager,
         &probing,
-        vec!["https://github.com/test/repo/releases/download/v1.2.0/gone.zip".into()],
+        vec!["https://github.com/test/repo/releases/download/v1.2.0/gone.zip".into(); 2],
         &Default::default(),
         root.path(),
     )
     .await
     .unwrap();
     assert_eq!(checked.items[0].status, "invalid");
+    assert_eq!(checked.items[1].status, "invalid");
     assert!(checked.items[0]
         .message
         .as_deref()
@@ -963,6 +981,40 @@ async fn renamed_repository_is_followed_and_still_verified() {
         .iter()
         .any(|c| c.starts_with("GET /repos/New/Name/releases/latest")));
 
+    let (url, asset) = catalog
+        .resolve("https://github.com/old/repo/releases/download/v2/app.exe")
+        .await
+        .unwrap();
+    let asset = asset.unwrap();
+    assert_eq!(url, page.releases[0].assets[0].url);
+    assert_eq!((asset.id, asset.size), (20, 1));
+
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("rename.sqlite3");
+    let manager = crate::manager::Manager::start(
+        &database,
+        crate::engine::Engine::production().unwrap(),
+        std::sync::Arc::new(|_| {}),
+    )
+    .unwrap();
+    manager
+        .add_favorite("https://github.com/old/repo".into())
+        .await
+        .unwrap();
+    manager
+        .project_labels("old/repo".into(), "开发".into(), vec![])
+        .await
+        .unwrap();
+    let library = crate::library::Library::new(catalog, manager.clone());
+    let state = library.check(None).await.unwrap();
+    assert_eq!(state.favorites[0].repository, "New/Name");
+    assert!(state.watch_state.entry("old/repo").is_none());
+    assert_eq!(state.watch_state.entry("new/name").unwrap().group, "开发");
+    manager.shutdown().await.unwrap();
+    let saved = Store::open(&database).unwrap().favorites().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].repository, "New/Name");
+
     // 接口说名称没变，但数据仍指向别的仓库：照旧拒绝。
     let same = ApiFixture::with_response(200, |request| {
         if request.lines().next().unwrap_or_default().contains("/repos/test/repo ") {
@@ -980,4 +1032,40 @@ async fn renamed_repository_is_followed_and_still_verified() {
             .message,
         "官方版本页面地址不一致"
     );
+}
+
+#[tokio::test]
+async fn cancelling_stalled_check_keeps_progress_inactive_and_favorite_unchanged() {
+    let fixture = ApiFixture::new(200).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut network = fixture.network.clone();
+    network.api_base = format!("http://{}", listener.local_addr().unwrap());
+    let root = tempfile::tempdir().unwrap();
+    let manager = crate::manager::Manager::start(
+        &root.path().join("check.sqlite3"),
+        crate::engine::Engine::production().unwrap(),
+        std::sync::Arc::new(|_| {}),
+    )
+    .unwrap();
+    manager
+        .add_favorite("https://github.com/test/repo".into())
+        .await
+        .unwrap();
+    let library =
+        crate::library::Library::new(crate::catalog::Catalog::new(network), manager.clone());
+    let running = library.clone();
+    let task = tokio::spawn(async move { running.check(None).await });
+    let _socket = tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    library.cancel_checks().await.unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(result.checking.cancelled && !result.checking.active);
+    assert!(result.favorites[0].last_checked.is_none());
+    manager.shutdown().await.unwrap();
 }

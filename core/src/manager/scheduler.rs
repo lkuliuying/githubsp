@@ -19,8 +19,9 @@ impl Actor {
                 "队列已变化，请刷新后重试排序",
             ));
         }
-        let mut records = self.records.clone();
-        let positions: Vec<_> = records
+        let mut records = Vec::with_capacity(ids.len());
+        let positions: Vec<_> = self
+            .records
             .iter()
             .enumerate()
             .filter(|(_, r)| r.task.status == TaskStatus::Queued)
@@ -28,14 +29,16 @@ impl Actor {
             .collect();
         for (position, id) in positions.iter().zip(ids) {
             let source = self.index(&id)?;
-            records[*position] = self.records[source].clone();
-        }
-        for (position, record) in records.iter_mut().enumerate() {
-            record.task.details.queue_position = position as u64;
+            let mut record = self.records[source].clone();
+            record.task.details.queue_position =
+                self.records[*position].task.details.queue_position;
             record.task.revision += 1;
+            records.push(record);
         }
-        self.store.save_order(&records)?;
-        self.records = records;
+        self.store.save_records(&records)?;
+        for (index, record) in positions.into_iter().zip(records) {
+            self.records[index] = record;
+        }
         self.queue_revision += 1;
         self.publish();
         Ok(())
@@ -112,11 +115,9 @@ impl Actor {
             if record.task.status == TaskStatus::Completed {
                 self.completed_tasks -= 1;
             }
-            self.history_revision += 1;
+            self.history_revision.fetch_add(1, Ordering::Release);
             self.queue_revision += 1;
-            self.window_dirty = true;
-            self.publish();
-            return Ok(());
+            return self.refresh_window();
         }
         let index = self.index(id)?;
         let mut record = self.records[index].clone();
@@ -175,7 +176,9 @@ impl Actor {
                 return Ok(());
             }
             Action::Resume
-                if record.task.status == TaskStatus::Queued || record.task.status.running() =>
+                if record.task.status == TaskStatus::Queued
+                    || (record.task.status.running()
+                        && record.task.status != TaskStatus::Cancelling) =>
             {
                 return Ok(())
             }
@@ -216,10 +219,9 @@ impl Actor {
     }
 
     pub(super) fn start_next(&mut self) -> Result<bool> {
-        let forced = self.route_ux.first_route.as_ref().and_then(|(id, _)| {
-            self.records.iter().position(|record| {
-                record.task.id == *id && record.task.status == TaskStatus::Queued
-            })
+        let forced = self.records.iter().position(|r| {
+            r.task.status == TaskStatus::Queued
+                && self.route_ux.first_route.contains_key(&r.task.id)
         });
         let Some(index) = forced
             .or_else(|| {
@@ -262,16 +264,7 @@ impl Actor {
             None
         };
         let ux = ActiveRouteState::new(started, record.task.downloaded, &self.route_ux.policy);
-        let first_route = if self
-            .route_ux
-            .first_route
-            .as_ref()
-            .is_some_and(|(target, _)| *target == id)
-        {
-            self.route_ux.first_route.take().map(|(_, route)| route)
-        } else {
-            None
-        };
+        let first_route = self.route_ux.first_route.remove(&id);
         let options = crate::engine::RunOptions {
             first_route,
             cooldowns: self.route_ux.cooldowns.clone(),
@@ -349,7 +342,7 @@ impl Actor {
                         self.route_ux.policy.slow_window,
                     );
                 }
-                let routes = self.engine.current_network().routes;
+                let routes = &self.engine.current_network().routes;
                 record.task.details.retry_info = switching.then(|| crate::model::RetryInfo {
                     phase: "switching".into(),
                     attempt: 1,
@@ -473,7 +466,9 @@ impl Actor {
                 .is_err_and(|error| error.kind == ErrorKind::Cancelled)
                 && !self.closing
             {
-                match Workspace::new(&record.task.directory, &active.id)
+                match self
+                    .validate_route(Some(&pending.route))
+                    .and_then(|_| Workspace::new(&record.task.directory, &active.id))
                     .and_then(|workspace| workspace.clear_parts())
                 {
                     Ok(()) => {
@@ -487,7 +482,7 @@ impl Actor {
                                 .send(Err(DownloadError::new(error.kind, error.message.clone())));
                             return Err(error);
                         }
-                        self.route_ux.first_route = Some((active.id, pending.route));
+                        self.route_ux.first_route.insert(active.id, pending.route);
                         let _ = pending.reply.send(Ok(self.snapshot()));
                         return Ok(());
                     }
@@ -530,14 +525,12 @@ impl Actor {
                 match Workspace::cleanup_if_exists(&record.task.directory, &active.id) {
                     Ok(()) => {
                         record.checkpoint = None;
-                        self.persist(index, record)?;
                     }
                     Err(error) => {
                         record.task.error = Some(format!("文件已完成，临时数据清理失败：{error}"));
-                        self.persist(index, record)?;
                     }
                 }
-                return Ok(());
+                return self.persist(index, record);
             }
             Err(_) if matches!(active.stop, Some(Action::Cancel)) => {
                 match Workspace::cleanup_if_exists(&record.task.directory, &active.id) {
@@ -548,6 +541,7 @@ impl Actor {
                     }
                     Err(error) => {
                         record.task.status = TaskStatus::Failed;
+                        record.task.details.failure = Some(error.failure());
                         record.task.error = Some(format!("已停止下载，但清理失败：{error}"));
                     }
                 }
@@ -617,6 +611,32 @@ impl Actor {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn reorder_does_not_rewrite_terminal_tasks() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tasks.sqlite3");
+        let mut actor = super::super::diagnostic_tests::actor(&path);
+        for name in ["a", "b", "c"] {
+            actor
+                .create(
+                    format!("https://github.com/test/repo/releases/download/v1/{name}.bin"),
+                    root.path().into(),
+                    CreateOptions::default(),
+                )
+                .unwrap();
+        }
+        let id = actor.records[1].task.id.clone();
+        actor.action(&id, Action::Cancel).unwrap();
+        let revision = actor.records[1].task.revision;
+        rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TRIGGER immutable BEFORE UPDATE ON tasks WHEN OLD.status='cancelled' BEGIN SELECT RAISE(ABORT,'terminal write'); END;").unwrap();
+        let ids = vec![
+            actor.records[2].task.id.clone(),
+            actor.records[0].task.id.clone(),
+        ];
+        actor.reorder(ids.clone(), actor.queue_revision).unwrap();
+        assert_eq!(actor.records[0].task.id, ids[0]);
+        assert_eq!(actor.records[1].task.revision, revision);
+    }
     #[tokio::test]
     async fn shutdown_drains_active_worker_even_when_pause_cannot_be_saved() {
         let root = tempfile::tempdir().unwrap();

@@ -67,7 +67,7 @@ pub fn recommend(
     let target = preference.unwrap_or(&defaults);
     target.validate()?;
     let pattern = pattern.filter(|value| !value.trim().is_empty());
-    if pattern.is_some_and(|value| value.len() > 200) {
+    if pattern.is_some_and(|value| value.chars().count() > 200) {
         return Err(DownloadError::new(
             ErrorKind::InvalidInput,
             "附件匹配规则过长，请控制在 200 个字符内",
@@ -242,14 +242,17 @@ pub fn matches_pattern(pattern: &str, name: &str) -> bool {
     if pattern.is_empty() {
         return false;
     }
-    let (pattern, name) = (pattern.as_bytes(), name.as_bytes());
+    let (pattern, name) = (
+        pattern.chars().collect::<Vec<_>>(),
+        name.chars().collect::<Vec<_>>(),
+    );
     let (mut p, mut n) = (0, 0);
     let (mut star, mut retry) = (None, 0);
     while n < name.len() {
-        if p < pattern.len() && (pattern[p] == b'?' || pattern[p] == name[n]) {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
             p += 1;
             n += 1;
-        } else if p < pattern.len() && pattern[p] == b'*' {
+        } else if p < pattern.len() && pattern[p] == '*' {
             star = Some(p);
             p += 1;
             retry = n;
@@ -261,7 +264,7 @@ pub fn matches_pattern(pattern: &str, name: &str) -> bool {
             return false;
         }
     }
-    while p < pattern.len() && pattern[p] == b'*' {
+    while p < pattern.len() && pattern[p] == '*' {
         p += 1;
     }
     p == pattern.len()
@@ -363,6 +366,11 @@ mod tests {
         );
     }
 
+    #[test]
+    fn unicode_wildcards() {
+        assert!(matches_pattern("软件?-*.zip", "软件甲-中文.zip"));
+        assert!(!matches_pattern("??.zip", "甲.zip"));
+    }
     #[test]
     fn explicit_legacy_patterns_and_version_placeholders_keep_their_meaning() {
         let r = release(&["Tool-1.2.0.zip", "Tool-v1.2.0.zip"]);

@@ -14,6 +14,7 @@ use tokio::sync::Semaphore;
 pub(super) struct Readers {
     path: PathBuf,
     gate: Arc<Semaphore>,
+    backups: Arc<Semaphore>,
     connection: Arc<Mutex<Option<Store>>>,
     closing: AtomicBool,
 }
@@ -22,6 +23,7 @@ impl Readers {
     pub fn new(path: &Path) -> Arc<Self> {
         Arc::new(Self {
             path: path.to_owned(),
+            backups: Arc::new(Semaphore::new(1)),
             gate: Arc::new(Semaphore::new(1)),
             connection: Arc::new(Mutex::new(None)),
             closing: AtomicBool::new(false),
@@ -58,7 +60,11 @@ impl Readers {
                 None => Store::open_readonly(&readers.path)?,
             };
             let result = read(&mut store, &readers.closing);
-            let keep = result.is_ok() && !readers.closing.load(Ordering::Acquire);
+            let keep = result
+                .as_ref()
+                .err()
+                .is_none_or(|e| e.kind != ErrorKind::Storage)
+                && !readers.closing.load(Ordering::Acquire);
             if keep {
                 if let Ok(mut slot) = readers.connection.lock() {
                     *slot = Some(store);
@@ -78,12 +84,41 @@ impl Readers {
         .map_err(|error| DownloadError::new(ErrorKind::Storage, format!("读取任务异常：{error}")))?
     }
 
+    pub async fn backup(
+        self: &Arc<Self>,
+        read: impl FnOnce(&mut Store, &AtomicBool) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let permit = self
+            .backups
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| DownloadError::cancelled())?;
+        let readers = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            if readers.closing.load(Ordering::Acquire) {
+                return Err(DownloadError::cancelled());
+            }
+            let mut store = Store::open_readonly(&readers.path)?;
+            read(&mut store, &readers.closing)?;
+            store.close()
+        })
+        .await
+        .map_err(|error| DownloadError::new(ErrorKind::Storage, format!("备份任务异常：{error}")))?
+    }
+
     pub fn stop(&self) {
         self.closing.store(true, Ordering::Release);
     }
 
     pub async fn shutdown(&self) -> Result<()> {
         self.stop();
+        let _backup = self
+            .backups
+            .acquire()
+            .await
+            .map_err(|_| DownloadError::cancelled())?;
         let _permit = self
             .gate
             .acquire()
@@ -108,6 +143,26 @@ impl Readers {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn logical_errors_keep_the_reader_and_backups_do_not_wait_for_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tasks.sqlite3");
+        Store::open(&path).unwrap().close().unwrap();
+        let readers = Readers::new(&path);
+        let result: Result<()> = readers
+            .run(|_, _| Err(DownloadError::new(ErrorKind::NotFound, "未找到")))
+            .await;
+        assert!(result.is_err() && readers.connection.lock().unwrap().is_some());
+        let _busy = readers.gate.acquire().await.unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            readers.backup(|store, _| store.counts().map(|_| ())),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn cancellation_keeps_permit_until_worker_closes_and_shutdown_drains_it() {

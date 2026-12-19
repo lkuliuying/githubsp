@@ -44,10 +44,13 @@ pub fn mask_token(token: &str) -> String {
 
 #[cfg(windows)]
 fn target_name(data_dir: &Path) -> String {
-    let canonical = dunce::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_owned());
+    let canonical = dunce::canonicalize(data_dir)
+        .or_else(|_| std::path::absolute(data_dir))
+        .unwrap_or_else(|_| data_dir.to_owned());
     let text = canonical
         .to_string_lossy()
         .replace('/', "\\")
+        .trim_end_matches('\\')
         .to_ascii_lowercase();
     let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
     format!("GitHubSP:github_pat:{}", &digest[..16])
@@ -55,7 +58,10 @@ fn target_name(data_dir: &Path) -> String {
 
 #[cfg(windows)]
 pub fn get_token(data_dir: &Path) -> Result<Option<String>> {
-    vault::read(&target_name(data_dir))
+    vault::read(&target_name(data_dir))?
+        .as_deref()
+        .map(validate_token)
+        .transpose()
 }
 
 #[cfg(windows)]
@@ -99,12 +105,13 @@ mod vault {
         let mut ptr: *mut CREDENTIALW = null_mut();
         let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut ptr) };
         if ok == 0 {
-            if std::io::Error::last_os_error().raw_os_error() == Some(NOT_FOUND) {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(NOT_FOUND) {
                 return Ok(None);
             }
             return Err(DownloadError::new(
                 ErrorKind::Permission,
-                "无法读取系统凭据库中的 GitHub Token",
+                format!("无法读取系统凭据库中的 GitHub Token：{error}"),
             ));
         }
         let token = unsafe {
@@ -123,7 +130,12 @@ mod vault {
             CredFree(ptr.cast());
             result
         };
-        Ok(token)
+        token.map(Some).ok_or_else(|| {
+            DownloadError::new(
+                ErrorKind::InvalidInput,
+                "系统凭据库中的 GitHub Token 已损坏，请重新设置",
+            )
+        })
     }
 
     pub fn write(name: &str, token: &str) -> Result<()> {
@@ -149,7 +161,11 @@ mod vault {
             TargetAlias: null_mut(),
             UserName: user.as_ptr() as *mut u16,
         };
-        if unsafe { CredWriteW(&cred, 0) } == 0 {
+        let ok = unsafe { CredWriteW(&cred, 0) };
+        for byte in &mut blob {
+            unsafe { std::ptr::write_volatile(byte, 0) }
+        }
+        if ok == 0 {
             return Err(DownloadError::new(
                 ErrorKind::Permission,
                 format!(
@@ -238,6 +254,17 @@ pub fn token_status(data_dir: &Path) -> Result<TokenStatus> {
 mod tests {
     use super::*;
 
+    #[test]
+    #[cfg(windows)]
+    fn corrupt_saved_token_and_path_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new");
+        let name = target_name(&path);
+        assert_eq!(name, target_name(&path.join("")));
+        vault::write(&name, "g\0h\0").unwrap();
+        assert!(get_token(&path).is_err());
+        vault::delete(&name).unwrap();
+    }
     #[test]
     fn validates_and_masks_tokens() {
         assert_eq!(

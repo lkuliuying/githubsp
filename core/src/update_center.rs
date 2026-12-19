@@ -11,7 +11,7 @@ pub struct UpdateEvent {
     pub id: u64,
     pub repository: String,
     pub release: ReleaseSummary,
-    /// 列表省略正文，详情返回完整来源正文；不截断后冒充完整说明。
+    /// 列表省略正文，详情最多保留 64 KiB，截断时 metadata_complete 为 false。
     pub notes: Option<String>,
     pub metadata_complete: bool,
     pub prerelease: bool,
@@ -46,7 +46,46 @@ pub struct UpdatePage {
     pub notes_omitted: bool,
 }
 
+const NOTES_LIMIT: usize = 64 * 1024;
+const EVENT_LIMIT: usize = 400;
+const TASK_LIMIT: usize = 128;
+
 impl Ledger {
+    pub(crate) fn prune(&mut self) -> bool {
+        let mut changed = false;
+        for event in &mut self.events {
+            if event.downloaded_tasks.len() > TASK_LIMIT {
+                event
+                    .downloaded_tasks
+                    .drain(..event.downloaded_tasks.len() - TASK_LIMIT);
+                changed = true;
+            }
+            if let Some(notes) = &mut event.notes {
+                if notes.len() > NOTES_LIMIT {
+                    notes.truncate(notes.floor_char_boundary(NOTES_LIMIT));
+                    event.metadata_complete = false;
+                    changed = true;
+                }
+            }
+        }
+        if self.events.len() > EVENT_LIMIT {
+            // 保留最后一条作为游标高水位，优先淘汰已读且未跳过的记录。
+            let last = self.events.last().unwrap().id;
+            let mut excess = self.events.len() - EVENT_LIMIT;
+            self.events.retain(|event| {
+                if excess > 0 && event.id != last && event.seen_at.is_some() && !event.skipped {
+                    excess -= 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            self.events.drain(..excess);
+            changed = true;
+        }
+        changed
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.schema != 1 || uuid::Uuid::parse_str(&self.epoch).is_err() {
             return Err(DownloadError::new(
@@ -64,14 +103,26 @@ impl Ledger {
         full: Option<&Release>,
     ) -> Result<bool> {
         self.validate()?;
+        let notes =
+            full.map(|release| &release.notes[..release.notes.floor_char_boundary(NOTES_LIMIT)]);
+        let complete =
+            full.is_some_and(|release| !release.atom && release.notes.len() <= NOTES_LIMIT);
         if let Some(event) = self.events.iter_mut().find(|event| {
             event.repository.eq_ignore_ascii_case(repository) && event.release.tag == latest.tag
         }) {
             if let Some(full) = full.filter(|release| !release.atom) {
+                if event.release == *latest
+                    && event.notes.as_deref() == notes
+                    && event.metadata_complete == complete
+                    && event.prerelease == full.prerelease
+                {
+                    return Ok(false);
+                }
                 event.release = latest.clone();
-                event.notes = Some(full.notes.clone());
-                event.metadata_complete = true;
+                event.notes = notes.map(str::to_owned);
+                event.metadata_complete = complete;
                 event.prerelease = full.prerelease;
+                return Ok(true);
             }
             return Ok(false);
         }
@@ -82,14 +133,15 @@ impl Ledger {
             id: self.events.last().map_or(1, |event| event.id + 1),
             repository: repository.to_owned(),
             release: latest.clone(),
-            notes: full.map(|release| release.notes.clone()),
-            metadata_complete: full.is_some_and(|release| !release.atom),
+            notes: notes.map(str::to_owned),
+            metadata_complete: complete,
             prerelease: full.is_some_and(|release| release.prerelease),
             discovered_at: now_ms(),
             seen_at: None,
             skipped: false,
             downloaded_tasks: Vec::new(),
         });
+        self.prune();
         Ok(true)
     }
     pub fn page(
@@ -193,13 +245,14 @@ impl Ledger {
             .find(|event| event.id == id)
             .ok_or_else(|| DownloadError::new(ErrorKind::NotFound, "更新记录不存在"))
     }
-    pub fn action(&mut self, id: u64, action: &str) -> Result<()> {
+    pub fn action(&mut self, id: u64, action: &str) -> Result<bool> {
         self.event(id)?;
         let event = self
             .events
             .iter_mut()
             .find(|event| event.id == id)
             .expect("已检查记录存在");
+        let before = (event.seen_at, event.skipped);
         match action {
             "seen" => {
                 event.seen_at.get_or_insert_with(now_ms);
@@ -216,7 +269,7 @@ impl Ledger {
                 ))
             }
         }
-        Ok(())
+        Ok(before != (event.seen_at, event.skipped))
     }
     pub fn downloaded(&mut self, repository: &str, tag: &str, task_id: &str) -> Result<bool> {
         self.validate()?;
@@ -226,6 +279,9 @@ impl Ledger {
         }) {
             if !event.downloaded_tasks.iter().any(|id| id == task_id) {
                 event.downloaded_tasks.push(task_id.to_owned());
+                if event.downloaded_tasks.len() > TASK_LIMIT {
+                    event.downloaded_tasks.remove(0);
+                }
                 changed = true;
             }
         }
@@ -244,6 +300,28 @@ mod tests {
             published_at: Some(id),
             atom: false,
         }
+    }
+    #[test]
+    fn retention_prefers_seen_and_truncates_utf8() {
+        let mut ledger = Ledger::default();
+        for id in 1..=EVENT_LIMIT as u64 {
+            ledger
+                .append("o/r", Some(&release(0)), &release(id), None)
+                .unwrap();
+        }
+        ledger.action(1, "skip").unwrap();
+        ledger.action(3, "seen").unwrap();
+        ledger.events[1].notes = Some("中".repeat(22000));
+        ledger
+            .append("o/r", Some(&release(0)), &release(401), None)
+            .unwrap();
+        assert_eq!(ledger.events.len(), EVENT_LIMIT);
+        assert!(ledger.event(1).unwrap().skipped);
+        assert_eq!(
+            ledger.event(2).unwrap().notes.as_ref().unwrap().len(),
+            65535
+        );
+        assert!(ledger.event(3).is_err());
     }
     #[test]
     fn baseline_dedup_retry_cursor_and_explicit_dispositions() {

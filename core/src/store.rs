@@ -414,15 +414,7 @@ impl Store {
         revision: u64,
         options: history::HistoryOptions,
     ) -> Result<HistoryPage> {
-        // 侧栏只展示最近完成的四项，普通分页仍沿用 5–100 的契约。
-        let recent =
-            options.by_completion && status == Some(TaskStatus::Completed) && page_size == 4;
-        if !history::PAGE_SIZE_RANGE.contains(&page_size) && !recent {
-            return Err(DownloadError::new(
-                ErrorKind::InvalidInput,
-                "每页条数需为 5–100",
-            ));
-        }
+        Self::validate_page_size(status, page_size, options.by_completion)?;
         let query = history::normalize_query(query, page)?;
         let transaction = self.connection.transaction()?;
         let mut predicates = Vec::new();
@@ -515,14 +507,20 @@ impl Store {
         Self::write_json(&self.connection, key, value)
     }
 
-    pub(crate) fn save_network_settings(
+    pub(crate) fn save_settings(
         &mut self,
         settings: &Settings,
-        diagnostics: &[crate::model::RouteReport],
+        diagnostics: Option<&[crate::model::RouteReport]>,
+        favorites: &[crate::model::Favorite],
     ) -> Result<()> {
-        let transaction = self.connection.transaction()?;
-        Self::write_json(&transaction, "preferences", settings)?;
-        Self::write_json(&transaction, "diagnostics", diagnostics)?;
+        let transaction = self.connection.unchecked_transaction()?;
+        self.set_json("preferences", settings)?;
+        if let Some(diagnostics) = diagnostics {
+            self.set_json("diagnostics", &diagnostics)?;
+        }
+        for favorite in favorites {
+            self.save_favorite(favorite)?;
+        }
         transaction.commit()?;
         Ok(())
     }
@@ -535,7 +533,7 @@ impl Store {
         connection.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, serde_json::to_string(value)?])?;
         Ok(())
     }
-    pub fn save_order(&mut self, records: &[StoredTask]) -> Result<()> {
+    pub fn save_records(&mut self, records: &[StoredTask]) -> Result<()> {
         let transaction = self.connection.transaction()?;
         for record in records {
             write_record(&transaction, record, false)?;
@@ -556,6 +554,21 @@ impl Store {
         }
         Ok(favorites)
     }
+    pub(crate) fn validate_page_size(
+        status: Option<TaskStatus>,
+        page_size: usize,
+        by_completion: bool,
+    ) -> Result<()> {
+        // 侧栏只展示最近完成的四项，普通分页仍沿用 5–100 的契约。
+        let recent = by_completion && status == Some(TaskStatus::Completed) && page_size == 4;
+        if !history::PAGE_SIZE_RANGE.contains(&page_size) && !recent {
+            return Err(DownloadError::new(
+                ErrorKind::InvalidInput,
+                "每页条数需为 5–100",
+            ));
+        }
+        Ok(())
+    }
     pub fn save_favorite(&self, favorite: &crate::model::Favorite) -> Result<()> {
         self.connection.execute("INSERT INTO favorites(repository,payload) VALUES (?1,?2) ON CONFLICT(repository) DO UPDATE SET payload=excluded.payload", params![favorite.repository, serde_json::to_string(favorite)?])?;
         Ok(())
@@ -563,19 +576,21 @@ impl Store {
     pub fn save_center(
         &self,
         favorite: Option<&crate::model::Favorite>,
+        previous: Option<&str>,
         state: &crate::model::WatchState,
-        ledger: &crate::update_center::Ledger,
+        ledger: Option<&crate::update_center::Ledger>,
     ) -> Result<()> {
-        ledger.validate()?;
         let transaction = self.connection.unchecked_transaction()?;
-        if let Some(favorite) = favorite {
-            transaction.execute("INSERT INTO favorites(repository,payload) VALUES (?1,?2) ON CONFLICT(repository) DO UPDATE SET payload=excluded.payload", params![favorite.repository, serde_json::to_string(favorite)?])?;
+        if let Some(old) = previous {
+            self.remove_favorite(old)?;
         }
-        for (key, value) in [
-            ("watch_state", serde_json::to_string(state)?),
-            ("update_ledger", serde_json::to_string(ledger)?),
-        ] {
-            transaction.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,value])?;
+        if let Some(favorite) = favorite {
+            self.save_favorite(favorite)?;
+        }
+        self.set_json("watch_state", state)?;
+        if let Some(ledger) = ledger {
+            ledger.validate()?;
+            self.set_json("update_ledger", ledger)?;
         }
         transaction.commit()?;
         Ok(())
@@ -587,15 +602,15 @@ impl Store {
     ) -> Result<()> {
         let transaction = self.connection.unchecked_transaction()?;
         for favorite in favorites {
-            transaction.execute("INSERT INTO favorites(repository,payload) VALUES (?1,?2) ON CONFLICT(repository) DO UPDATE SET payload=excluded.payload", params![favorite.repository, serde_json::to_string(favorite)?])?;
+            self.save_favorite(favorite)?;
         }
-        transaction.execute("INSERT INTO settings(key,value) VALUES ('watch_state',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [serde_json::to_string(state)?])?;
+        self.set_json("watch_state", state)?;
         transaction.commit()?;
         Ok(())
     }
     pub fn matching_completed(&self, repository: &str, tag: &str) -> Result<Vec<String>> {
-        let mut statement = self.connection.prepare("SELECT id,created_at,payload,status,search_text,queue_position FROM tasks WHERE status='completed'")?;
-        let mut rows = statement.query([])?;
+        let mut statement = self.connection.prepare("SELECT id,created_at,payload,status,search_text,queue_position FROM tasks WHERE status='completed' AND instr(search_text,?1)>0 AND instr(search_text,?2)>0")?;
+        let mut rows = statement.query([repository.to_lowercase(), tag.to_lowercase()])?;
         let mut ids = Vec::new();
         while let Some(row) = rows.next()? {
             let task = decode(row)?.task;

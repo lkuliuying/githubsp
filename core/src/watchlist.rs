@@ -81,7 +81,7 @@ pub fn validate_rule(rule: &PortableRule) -> Result<()> {
     if rule
         .asset_pattern
         .as_ref()
-        .is_some_and(|pattern| pattern.len() > 200)
+        .is_some_and(|pattern| pattern.chars().count() > 200)
     {
         return Err(DownloadError::new(
             ErrorKind::InvalidInput,

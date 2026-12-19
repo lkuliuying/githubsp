@@ -1,45 +1,73 @@
 use githubsp_lib::model::Snapshot;
 use std::{
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{sync_channel, SyncSender},
+        OnceLock,
     },
 };
 
-static LOG: OnceLock<Mutex<Option<File>>> = OnceLock::new();
+static LOG: OnceLock<SyncSender<String>> = OnceLock::new();
 static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(true);
-static WRITTEN_BYTES: AtomicU64 = AtomicU64::new(0);
 
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
-pub fn init(data_directory: &Path) -> PathBuf {
+pub fn init(data_directory: &Path, enabled: bool) {
+    set_enabled(enabled);
     let directory = data_directory.join("logs");
+    if DIRECTORY.set(directory.clone()).is_err() {
+        return;
+    }
+    let (tx, rx) = sync_channel::<String>(256);
     let path = directory.join("githubsp.log");
-    let mut initial_size = 0_u64;
-    let file = std::fs::create_dir_all(&directory).ok().and_then(|()| {
-        let len = path.metadata().map(|meta| meta.len()).unwrap_or(0);
-        if len > MAX_LOG_BYTES {
-            let rotated = directory.join("githubsp.previous.log");
-            let _ = std::fs::rename(&path, rotated);
-        } else {
-            initial_size = len;
-        }
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .ok()
-    });
-    WRITTEN_BYTES.store(initial_size, Ordering::Release);
-    let _ = DIRECTORY.set(directory);
-    let _ = LOG.set(Mutex::new(file));
+    if std::thread::Builder::new()
+        .name("githubsp-log".into())
+        .spawn(move || {
+            let mut file = None;
+            let mut size = 0;
+            for line in rx {
+                if !ENABLED.load(Ordering::Acquire) {
+                    continue;
+                }
+                if file.is_none() || size >= MAX_LOG_BYTES {
+                    drop(file.take());
+                    if std::fs::create_dir_all(&directory).is_err() {
+                        continue;
+                    }
+                    size = path.metadata().map_or(0, |meta| meta.len());
+                    if size >= MAX_LOG_BYTES {
+                        if std::fs::rename(&path, directory.join("githubsp.previous.log")).is_err()
+                        {
+                            continue;
+                        }
+                        size = 0;
+                    }
+                    file = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&path)
+                        .ok();
+                }
+                if let Some(out) = file.as_mut() {
+                    if out.write_all(line.as_bytes()).is_ok() {
+                        size += line.len() as u64;
+                    } else {
+                        file = None;
+                    }
+                }
+            }
+        })
+        .is_err()
+    {
+        return;
+    }
+    let _ = LOG.set(tx);
     githubsp_lib::logging::set_logger(|level, message| write(level.as_str(), message));
     write("info", "应用启动");
-    path
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -77,19 +105,36 @@ fn sanitize_line(message: &str) -> String {
 }
 
 fn redact_user_path(path: &Path) -> String {
-    let text = path.display().to_string();
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        if !profile.is_empty() {
-            if let Some(rest) = text
-                .get(..profile.len())
-                .filter(|prefix| prefix.eq_ignore_ascii_case(&profile))
-                .map(|_| &text[profile.len()..])
-            {
-                return format!("%USERPROFILE%{rest}");
-            }
+    redact(
+        &path.display().to_string(),
+        &std::env::var("USERPROFILE").unwrap_or_default(),
+    )
+}
+
+fn redact(text: &str, profile: &str) -> String {
+    let text = text.replace('/', "\\");
+    let text = crate::platform::normalize_path(&text);
+    let profile = profile.trim_end_matches(['\\', '/']);
+    if !profile.is_empty()
+        && text
+            .get(..profile.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(profile))
+    {
+        let rest = &text[profile.len()..];
+        if rest.is_empty() || rest.starts_with('\\') {
+            return format!("%USERPROFILE%{rest}");
         }
     }
-    text
+    text.into_owned()
+}
+
+#[test]
+fn redacts_only_whole_profile_paths() {
+    assert_eq!(
+        redact(r"\\?\C:\Users\Ann/a", r"C:\Users\Ann"),
+        r"%USERPROFILE%\a"
+    );
+    assert_eq!(redact(r"C:\Users\Anna", r"C:\Users\Ann"), r"C:\Users\Anna");
 }
 
 pub fn write(level: &str, message: &str) {
@@ -97,24 +142,6 @@ pub fn write(level: &str, message: &str) {
         return;
     }
     let Some(log) = LOG.get() else {
-        return;
-    };
-    let Ok(mut log) = log.lock() else {
-        return;
-    };
-    if log.is_none() {
-        return;
-    }
-    if WRITTEN_BYTES.load(Ordering::Acquire) >= MAX_LOG_BYTES {
-        log.take();
-        if let Some(directory) = DIRECTORY.get() {
-            let path = directory.join("githubsp.log");
-            let _ = std::fs::rename(&path, directory.join("githubsp.previous.log"));
-            *log = OpenOptions::new().create(true).append(true).open(path).ok();
-            WRITTEN_BYTES.store(0, Ordering::Release);
-        }
-    }
-    let Some(file) = log.as_mut() else {
         return;
     };
     let seconds = std::time::SystemTime::now()
@@ -127,10 +154,7 @@ pub fn write(level: &str, message: &str) {
         level,
         sanitize_line(message)
     );
-    if file.write_all(line.as_bytes()).is_ok() {
-        WRITTEN_BYTES.fetch_add(line.len() as u64, Ordering::Relaxed);
-        let _ = file.flush();
-    }
+    let _ = log.try_send(line);
 }
 
 pub fn transitions(previous: &Snapshot, next: &Snapshot) {
@@ -225,7 +249,7 @@ pub fn diagnostics(snapshot: &Snapshot, data_directory: &Path) -> String {
         snapshot
             .checking
             .finished_at
-            .map(|at| at.to_string())
+            .map(|at| format_utc_iso8601(at / 1000))
             .unwrap_or_else(|| "尚未检查".into())
     ));
     text.push_str(&format!(

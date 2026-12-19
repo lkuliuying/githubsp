@@ -46,12 +46,14 @@ pub(crate) fn redirect_allowed_with(url: &Url, previous: usize, extra: &[String]
     ];
     previous < 5
         && url.scheme() == "https"
-        && url.port().is_none()
         && url.username().is_empty()
         && url.password().is_none()
-        && url
-            .host_str()
-            .is_some_and(|host| HOSTS.contains(&host) || extra.iter().any(|item| item == host))
+        && url.host_str().is_some_and(|host| {
+            (url.port().is_none() && HOSTS.contains(&host))
+                || extra
+                    .iter()
+                    .any(|item| item == &url[url::Position::BeforeHost..url::Position::AfterPort])
+        })
 }
 
 #[cfg(test)]
@@ -121,9 +123,7 @@ impl SharedNetwork {
             .0
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.0.github_token != network.github_token {
-            guard.1 = guard.1.wrapping_add(1);
-        }
+        guard.1 = guard.1.wrapping_add(1);
         guard.0 = Arc::new(network);
     }
 
@@ -292,15 +292,28 @@ impl Network {
         assets: &[AssetMetadata],
         filename: &str,
     ) -> Option<String> {
-        const MAX_CHECKSUM_BYTES: u64 = 512 * 1024;
-        let candidate = assets.iter().find(|asset| {
-            asset.size > 0
-                && asset.size <= MAX_CHECKSUM_BYTES
-                && asset
-                    .name
-                    .as_deref()
-                    .is_some_and(|name| is_checksum_asset(name, filename))
-        })?;
+        let mut candidates: Vec<_> = assets
+            .iter()
+            .filter(|asset| {
+                asset.size > 0
+                    && asset.size <= MAX_CHECKSUM_BYTES
+                    && asset
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| is_checksum_asset(name, filename))
+            })
+            .collect();
+        candidates.sort_by_key(|asset| {
+            !is_single_file_checksum(asset.name.as_deref().unwrap_or_default(), filename)
+        });
+        for candidate in candidates {
+            if let Some(hash) = self.read_checksum(candidate, filename).await {
+                return Some(hash);
+            }
+        }
+        None
+    }
+    async fn read_checksum(&self, candidate: &AssetMetadata, filename: &str) -> Option<String> {
         let url = Url::parse(&candidate.browser_download_url).ok()?;
         // 仅从 GitHub 官方地址拉取校验和，不走镜像。
         if url.scheme() != "https" || url.host_str() != Some("github.com") {
@@ -360,7 +373,11 @@ impl Network {
                 .send()
                 .await?;
             if response.status() == StatusCode::RANGE_NOT_SATISFIABLE
-                && metadata.is_some_and(|value| value.size == 0)
+                && (metadata.is_some_and(|value| value.size == 0)
+                    || response
+                        .headers()
+                        .get(header::CONTENT_RANGE)
+                        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"bytes */0")))
             {
                 response = self
                     .client
@@ -467,20 +484,28 @@ struct AssetMetadata {
     digest: Option<String>,
 }
 
+const MAX_CHECKSUM_BYTES: u64 = 512 * 1024;
 fn is_single_file_checksum(asset_name: &str, target: &str) -> bool {
     let lower = asset_name.to_ascii_lowercase();
     let target_lower = target.to_ascii_lowercase();
-    lower == format!("{target_lower}.sha256") || lower == format!("{target_lower}.sha256sum")
+    lower == format!("{target_lower}.sha256.txt")
+        || lower == format!("{target_lower}.sha256")
+        || lower == format!("{target_lower}.sha256sum")
 }
 
 fn is_checksum_asset(asset_name: &str, target: &str) -> bool {
     if is_single_file_checksum(asset_name, target) {
         return true;
     }
-    matches!(
-        asset_name.to_ascii_lowercase().as_str(),
-        "sha256sums" | "sha256sums.txt" | "checksums.txt" | "sha256.txt" | "checksums-sha256.txt"
-    )
+    asset_name.to_ascii_lowercase().ends_with("_checksums.txt")
+        || matches!(
+            asset_name.to_ascii_lowercase().as_str(),
+            "sha256sums"
+                | "sha256sums.txt"
+                | "checksums.txt"
+                | "sha256.txt"
+                | "checksums-sha256.txt"
+        )
 }
 
 pub(crate) fn parse_checksum_file(
@@ -489,7 +514,7 @@ pub(crate) fn parse_checksum_file(
     single_target: bool,
 ) -> Option<String> {
     let is_sha256 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    for line in text.lines() {
+    for line in text.trim_start_matches('\u{feff}').lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -498,7 +523,13 @@ pub(crate) fn parse_checksum_file(
         if let Some(rest) = line.strip_prefix("SHA256 (") {
             if let Some((name, hash)) = rest.split_once(") = ") {
                 let hash = hash.trim();
-                if name.trim().eq_ignore_ascii_case(filename) && is_sha256(hash) {
+                if name
+                    .trim()
+                    .rsplit(['/', '\\'])
+                    .next()?
+                    .eq_ignore_ascii_case(filename)
+                    && is_sha256(hash)
+                {
                     return Some(hash.to_ascii_lowercase());
                 }
             }
@@ -587,8 +618,9 @@ pub fn strong_etag(response: &Response) -> Option<String> {
 pub fn check_encoding(response: &Response) -> Result<()> {
     if response
         .headers()
-        .get(header::CONTENT_ENCODING)
-        .is_some_and(|value| value.as_bytes() != b"identity")
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .any(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity"))
     {
         return Err(protocol("线路压缩了下载内容，无法保证字节范围正确"));
     }
@@ -677,6 +709,37 @@ pub fn protocol(message: impl Into<String>) -> DownloadError {
 mod checksum_tests {
     use super::*;
 
+    #[test]
+    fn checksum_names_bom_and_mirror_ports() {
+        let hash = "a".repeat(64);
+        assert_eq!(
+            parse_checksum_file(
+                &format!("\u{feff}SHA256 (dir/a.zip) = {hash}"),
+                "a.zip",
+                false
+            ),
+            Some(hash)
+        );
+        assert!(is_checksum_asset("repo_checksums.txt", "a.zip"));
+        assert!(is_single_file_checksum("a.zip.sha256.txt", "a.zip"));
+        let settings = crate::network_settings::NetworkSettings {
+            mirrors: vec!["https://a.example:8443/".into()],
+            ..Default::default()
+        };
+        let routes = settings.mirror_routes();
+        assert_eq!(routes[0].0, "mirror:a.example:8443");
+        let hosts = [routes[0].1.clone()];
+        assert!(redirect_allowed_with(
+            &Url::parse("https://a.example:8443/file").unwrap(),
+            1,
+            &hosts
+        ));
+        assert!(!redirect_allowed_with(
+            &Url::parse("https://a.example/file").unwrap(),
+            1,
+            &hosts
+        ));
+    }
     #[test]
     fn caps_excessive_retry_after() {
         for header in [" 8640000 ", "Thu, 01 Jan 2099 00:00:00 GMT"] {

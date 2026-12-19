@@ -34,9 +34,12 @@ impl RoutePolicy {
             .backoff_base
             .saturating_mul(1 << round.min(3))
             .min(self.backoff_cap);
-        // 只增加少量抖动，不缩短服务端要求的等待时间。
-        base.saturating_add(base.mul_f64(f64::from(jitter % 21) / 100.0))
-            .min(self.backoff_cap)
+        let delta = base.mul_f64(f64::from(jitter % 21) / 100.0);
+        if base == self.backoff_cap {
+            base.saturating_sub(delta)
+        } else {
+            base.saturating_add(delta).min(self.backoff_cap)
+        }
     }
 }
 
@@ -173,7 +176,7 @@ pub(crate) fn savings(
     }
     let old = (total - downloaded) as f64 / current;
     let new = total as f64 / candidate + 10.0;
-    (old >= 60.0 && new <= old * 0.7 && old - new >= 30.0)
+    (old.is_finite() && new.is_finite() && old >= 60.0 && new <= old * 0.7 && old - new >= 30.0)
         .then_some((old.ceil() as u64, new.ceil() as u64))
 }
 
@@ -204,7 +207,7 @@ mod tests {
         assert!(clock.remaining.is_zero());
         for (round, seconds) in [(0, 10), (1, 20), (2, 40), (3, 60), (99, 60)] {
             assert_eq!(policy.backoff(round, 0), Duration::from_secs(seconds));
-            assert!(policy.backoff(round, 20) >= Duration::from_secs(seconds));
+            assert_ne!(policy.backoff(round, 20), policy.backoff(round, 0));
             assert!(policy.backoff(round, 20) <= Duration::from_secs(60));
         }
     }

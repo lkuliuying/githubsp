@@ -32,7 +32,7 @@ pub fn clipboard_sequence() -> u32 {
 
 /// 当前剪贴板内容是否由本应用写入。
 pub fn clipboard_is_own(sequence: u32) -> bool {
-    sequence != 0 && OWN_SEQUENCE.load(Ordering::Relaxed) == sequence
+    sequence != 0 && OWN_SEQUENCE.load(Ordering::Acquire) == sequence
 }
 
 struct LockedGlobal(windows_sys::Win32::Foundation::HGLOBAL);
@@ -44,38 +44,46 @@ impl Drop for LockedGlobal {
     }
 }
 
-/// 读取剪贴板文字；超过 `limit` 个 UTF-16 单元、没有文字或被占用时返回 `None`。
-pub fn read_text(limit: usize) -> Option<String> {
+pub enum ClipboardRead {
+    Busy,
+    Empty,
+    Text(String, u32),
+}
+
+pub fn read_text(limit: usize) -> ClipboardRead {
     unsafe {
-        if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 || OpenClipboard(null_mut()) == 0 {
-            return None;
+        if OpenClipboard(null_mut()) == 0 {
+            return ClipboardRead::Busy;
         }
         let _clipboard = OpenedClipboard;
+        if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+            return ClipboardRead::Empty;
+        }
         let memory = GetClipboardData(CF_UNICODETEXT);
         if memory.is_null() {
-            return None;
+            return ClipboardRead::Empty;
         }
         let units = GlobalSize(memory) / 2;
         let pointer = GlobalLock(memory).cast::<u16>();
         if pointer.is_null() {
-            return None;
+            return ClipboardRead::Empty;
         }
         let _locked = LockedGlobal(memory);
         let scan = units.min(limit.saturating_add(1));
         let data = std::slice::from_raw_parts(pointer, scan);
         let length = data.iter().position(|&c| c == 0).unwrap_or(scan);
-        (length <= limit).then(|| String::from_utf16_lossy(&data[..length]))
+        if length > limit {
+            ClipboardRead::Empty
+        } else {
+            ClipboardRead::Text(
+                String::from_utf16_lossy(&data[..length]),
+                clipboard_sequence(),
+            )
+        }
     }
 }
 
 pub fn copy(text: &str, owner: windows_sys::Win32::Foundation::HWND) -> Result<(), String> {
-    write_text(text, owner)?;
-    // 关闭剪贴板后再记录序号，确保拿到的是这次写入后的值。
-    OWN_SEQUENCE.store(clipboard_sequence(), Ordering::Relaxed);
-    Ok(())
-}
-
-fn write_text(text: &str, owner: windows_sys::Win32::Foundation::HWND) -> Result<(), String> {
     if text.contains('\0') {
         return Err("链接包含无效字符".into());
     }
@@ -101,38 +109,51 @@ fn write_text(text: &str, owner: windows_sys::Win32::Foundation::HWND) -> Result
             windows_sys::Win32::Foundation::GlobalFree(memory);
             return Err("复制链接失败，请重试".into());
         }
+        OWN_SEQUENCE.store(clipboard_sequence(), Ordering::Release);
         // 成功后内存归系统剪贴板管理，不再释放。
     }
     Ok(())
 }
 
 pub fn open_directory(path: &Path) -> Result<(), String> {
-    let path = std::fs::canonicalize(path).map_err(|e| format!("无法访问保存目录：{e}"))?;
+    let path = dunce::canonicalize(path).map_err(|e| format!("无法访问保存目录：{e}"))?;
     if !path.is_dir() {
         return Err("保存位置不是目录".into());
     }
-    let display = path.to_string_lossy();
-    let stripped = crate::platform::normalize_path(&display);
-    shell_open(std::ffi::OsStr::new(stripped.as_ref()))
+    shell_open(path.as_os_str(), "explore")
 }
 
-pub fn open_link(link: &str, release_only: bool) -> Result<(), String> {
+pub fn open_link(link: &str) -> Result<(), String> {
     let url = githubsp_lib::updates::validate_update_link(link)?;
-    if release_only
-        && !matches!(
-            githubsp_lib::source::parse_resource(url.as_str()),
-            Ok(githubsp_lib::source::Resource::Release(_, _))
-        )
-    {
-        return Err("只允许打开 GitHub 官方版本页面".into());
-    }
-    shell_open(std::ffi::OsStr::new(url.as_str()))
+    shell_open(std::ffi::OsStr::new(url.as_str()), "open")
 }
 
-fn shell_open(target: &std::ffi::OsStr) -> Result<(), String> {
+struct Sta;
+impl Drop for Sta {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::System::Com::CoUninitialize() }
+    }
+}
+
+fn shell_open(target: &std::ffi::OsStr, verb: &str) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    const RPC_E_CHANGED_MODE: i32 = 0x8001_0106_u32 as i32;
+    let hr = unsafe {
+        CoInitializeEx(
+            null_mut(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        )
+    };
+    let _sta = match hr {
+        0 | 1 => Some(Sta),
+        RPC_E_CHANGED_MODE => None,
+        _ => return Err(format!("无法初始化系统外壳，错误代码 {hr:#x}")),
+    };
     let target: Vec<u16> = target.encode_wide().chain(Some(0)).collect();
-    let open: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+    let open: Vec<u16> = verb.encode_utf16().chain(Some(0)).collect();
     let result = unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(
             null_mut(),

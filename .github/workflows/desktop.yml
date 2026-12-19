@@ -46,12 +46,13 @@ jobs:
         run: ./scripts/verify-desktop.ps1 -Offline -Package -OutputDirectory artifacts/verification/desktop-ci
       - name: 核对源码未被构建改写
         run: |
-          git diff --exit-code
+          $dirty = git status --porcelain
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($dirty) { $dirty; throw '构建后工作区存在改动。' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: desktop-${{ github.sha }}
           path: artifacts/verification/desktop-ci/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14

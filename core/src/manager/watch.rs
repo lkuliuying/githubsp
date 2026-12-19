@@ -54,7 +54,19 @@ impl Actor {
         let Some(index) = self.favorites.iter().position(|f| f.id == favorite.id) else {
             return Ok(());
         };
-        if let Some(current) = self.watch_state.entry(&favorite.repository) {
+        let old_repo = &self.favorites[index].repository;
+        let renamed = (old_repo != &favorite.repository).then_some(old_repo.as_str());
+        if renamed.is_some()
+            && self.favorites.iter().any(|f| {
+                f.id != favorite.id && f.repository.eq_ignore_ascii_case(&favorite.repository)
+            })
+        {
+            return Err(DownloadError::new(
+                ErrorKind::InvalidInput,
+                "更名后的项目已在收藏中，请合并重复收藏",
+            ));
+        }
+        if let Some(current) = self.watch_state.entry(old_repo) {
             entry.group = current.group.clone();
             entry.tags = current.tags.clone();
             entry.skipped_release_ids = current.skipped_release_ids.clone();
@@ -67,17 +79,7 @@ impl Actor {
                 .zip(favorite.latest.as_ref())
                 .filter(|(old, new)| old.tag == new.tag)
             {
-                if entry.acked_release_id == Some(old.id) {
-                    entry.acked_release_id = Some(new.id);
-                }
-                if entry.notified_release_id == Some(old.id) {
-                    entry.notified_release_id = Some(new.id);
-                }
-                if entry.skipped_release_ids.contains(&old.id)
-                    && !entry.skipped_release_ids.contains(&new.id)
-                {
-                    entry.skipped_release_ids.push(new.id);
-                }
+                entry.remap_release(old.id, new.id);
             }
         }
         let latest = favorite.latest.as_ref();
@@ -85,6 +87,15 @@ impl Actor {
             .store
             .get_json::<crate::update_center::Ledger>("update_ledger")?
             .unwrap_or_default();
+        let mut ledger_dirty = false;
+        if let Some(old) = renamed {
+            for event in &mut ledger.events {
+                if event.repository.eq_ignore_ascii_case(old) {
+                    event.repository.clone_from(&favorite.repository);
+                    ledger_dirty = true;
+                }
+            }
+        }
         if let Some(latest) = latest {
             if ledger.append(
                 &favorite.repository,
@@ -92,6 +103,7 @@ impl Actor {
                 latest,
                 full,
             )? {
+                ledger_dirty = true;
                 for id in self
                     .store
                     .matching_completed(&favorite.repository, &latest.tag)?
@@ -126,10 +138,18 @@ impl Actor {
             }
         }
         let mut state = self.watch_state.clone();
+        if let Some(old) = renamed {
+            state.repositories.remove(&old.to_ascii_lowercase());
+        }
         state
             .repositories
             .insert(favorite.repository.to_ascii_lowercase(), entry);
-        self.store.save_center(Some(&favorite), &state, &ledger)?;
+        self.store.save_center(
+            Some(&favorite),
+            renamed,
+            &state,
+            ledger_dirty.then_some(&ledger),
+        )?;
         self.watch_state = state;
         self.favorites[index] = favorite;
         if let Some(message) = notice {
@@ -144,11 +164,11 @@ impl Actor {
             .store
             .get_json::<crate::update_center::Ledger>("update_ledger")?
             .unwrap_or_default();
-        ledger.action(id, action)?;
+        let dirty = ledger.action(id, action)?;
         let event = ledger.event(id)?;
         let repository = event.repository.clone();
         let release_id = event.release.id;
-        self.save_disposition(ledger, &repository, release_id, action)
+        self.save_disposition(dirty.then_some(&ledger), &repository, release_id, action)
     }
 
     pub(super) fn skip_release(
@@ -163,7 +183,7 @@ impl Actor {
             .unwrap_or_default();
         ledger.validate()?;
         let action = if skip { "skip" } else { "unskip" };
-        if let Some(id) = ledger
+        let dirty = if let Some(id) = ledger
             .events
             .iter()
             .find(|event| {
@@ -171,14 +191,16 @@ impl Actor {
             })
             .map(|event| event.id)
         {
-            ledger.action(id, action)?;
+            ledger.action(id, action)?
         } else if !self.is_latest(repository, release_id) {
             return Err(DownloadError::new(
                 ErrorKind::NotFound,
                 "项目版本已变化，请刷新后重试",
             ));
-        }
-        self.save_disposition(ledger, repository, release_id, action)
+        } else {
+            false
+        };
+        self.save_disposition(dirty.then_some(&ledger), repository, release_id, action)
     }
 
     fn is_latest(&self, repository: &str, release_id: u64) -> bool {
@@ -193,22 +215,28 @@ impl Actor {
 
     fn save_disposition(
         &mut self,
-        ledger: crate::update_center::Ledger,
+        ledger: Option<&crate::update_center::Ledger>,
         repository: &str,
         release_id: u64,
         action: &str,
     ) -> Result<()> {
         let mut state = self.watch_state.clone();
-        let entry = state.entry_mut(repository);
-        if action == "skip" && !entry.skipped_release_ids.contains(&release_id) {
-            entry.skipped_release_ids.push(release_id);
+        if self
+            .favorites
+            .iter()
+            .any(|f| f.repository.eq_ignore_ascii_case(repository))
+        {
+            let entry = state.entry_mut(repository);
+            if action == "skip" && !entry.skipped_release_ids.contains(&release_id) {
+                entry.skipped_release_ids.push(release_id);
+            }
+            if action == "unskip" {
+                entry.skipped_release_ids.retain(|id| *id != release_id);
+            } else if self.is_latest(repository, release_id) {
+                entry.acked_release_id = Some(release_id);
+            }
         }
-        if action == "unskip" {
-            entry.skipped_release_ids.retain(|id| *id != release_id);
-        } else if self.is_latest(repository, release_id) {
-            entry.acked_release_id = Some(release_id);
-        }
-        self.store.save_center(None, &state, &ledger)?;
+        self.store.save_center(None, None, &state, ledger)?;
         self.watch_state = state;
         self.publish();
         Ok(())
@@ -295,7 +323,8 @@ impl Actor {
                 preference: project.rule.preference,
             };
         }
-        self.store.save_watchlist(&favorites, &state)?;
+        self.store
+            .save_watchlist(&favorites[self.favorites.len()..], &state)?;
         self.favorites = favorites;
         self.watch_state = state;
         self.publish();
@@ -329,6 +358,7 @@ impl Actor {
                 changed = true;
             }
         }
+        let mut ledger_dirty = false;
         for event in ledger.events.iter_mut().filter(|event| {
             repository
                 .as_ref()
@@ -336,11 +366,13 @@ impl Actor {
         }) {
             if event.seen_at.is_none() {
                 event.seen_at = Some(now_ms());
+                ledger_dirty = true;
                 changed = true;
             }
         }
         if changed {
-            self.store.save_center(None, &state, &ledger)?;
+            self.store
+                .save_center(None, None, &state, ledger_dirty.then_some(&ledger))?;
             self.watch_state = state;
             self.publish();
         }

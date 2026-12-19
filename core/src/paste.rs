@@ -281,8 +281,19 @@ fn normalize(text: &str) -> String {
     let text = deobfuscate(&text);
     let text = unwrap_redirects(&text);
     let text = replace_ascii_ci(&text, "git@github.com:", "https://github.com/");
-    let text = replace_ascii_ci(&text, "raw.githubusercontent.com/", "github.com/");
-    replace_ascii_ci(&text, "codeload.github.com/", "github.com/")
+    let mut text = text;
+    for host in ["raw.githubusercontent.com/", "codeload.github.com/"] {
+        let lower = text.to_ascii_lowercase();
+        for (at, _) in lower.rmatch_indices(host) {
+            let start = at + host.len();
+            let end = start + text[start..].find(is_stop).unwrap_or(text.len() - start);
+            let mut parts = text[start..end].split(['/', '?', '#']);
+            if let (Some(owner), Some(repo)) = (parts.next(), parts.next()) {
+                text.replace_range(at..end, &format!("github.com/{owner}/{repo}"));
+            }
+        }
+    }
+    text
 }
 
 /// 全角字母、数字和网址里会用到的符号转成半角；中文标点保持不变。
@@ -403,7 +414,11 @@ fn unwrap_redirects(text: &str) -> String {
                 .query_pairs()
                 .find(|(key, _)| key == *param)
                 .map(|(_, value)| value.into_owned());
-            if let Some(target) = target.filter(|t| t.to_ascii_lowercase().contains("github.com")) {
+            if let Some(target) = target.filter(|t| {
+                t.to_ascii_lowercase().contains("github.com")
+                    || t.to_ascii_lowercase()
+                        .contains("raw.githubusercontent.com/")
+            }) {
                 spans.push((start, end, target));
             }
         }
@@ -679,6 +694,7 @@ mod tests {
         );
         for text in [
             "https://raw.githubusercontent.com/owner/repo/main/install.sh",
+            "https://link.zhihu.com/?target=https%3A%2F%2Fraw.githubusercontent.com%2Fowner%2Frepo%2Freleases%2Ftag%2Fv1",
             "https://codeload.github.com/owner/repo/zip/refs/heads/main",
             "git@github.com:owner/repo.git",
             "https://github.com/owner/repo/blob/main/README.md",

@@ -70,10 +70,12 @@ impl DownloadError {
 
 impl From<std::io::Error> for DownloadError {
     fn from(error: std::io::Error) -> Self {
-        let kind = if cfg!(windows) && matches!(error.raw_os_error(), Some(39 | 112)) {
+        let kind = if error.kind() == std::io::ErrorKind::StorageFull
+            || (cfg!(windows) && matches!(error.raw_os_error(), Some(39 | 112 | 1295)))
+        {
             ErrorKind::DiskSpace
         } else if error.kind() == std::io::ErrorKind::PermissionDenied
-            && error.raw_os_error() != Some(32)
+            && !matches!(error.raw_os_error(), Some(32 | 33))
         {
             ErrorKind::Permission
         } else {

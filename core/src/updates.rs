@@ -21,9 +21,9 @@ pub fn configured_repository() -> &'static str {
     option_env!("GITHUBSP_RELEASE_REPOSITORY").unwrap_or("")
 }
 pub fn compare(current: &str, latest: &str) -> std::result::Result<bool, semver::Error> {
-    let current = semver::Version::parse(current.strip_prefix('v').unwrap_or(current))?;
-    let latest = semver::Version::parse(latest.strip_prefix('v').unwrap_or(latest))?;
-    Ok(latest > current)
+    let current = semver::Version::parse(current.strip_prefix(['v', 'V']).unwrap_or(current))?;
+    let latest = semver::Version::parse(latest.strip_prefix(['v', 'V']).unwrap_or(latest))?;
+    Ok(latest.cmp_precedence(&current).is_gt())
 }
 
 fn repository_url(repository: &str) -> crate::error::Result<String> {
@@ -56,13 +56,15 @@ pub async fn list_releases(
             "更新版本页码应在 1 至 1000 之间",
         ));
     }
-    let current = semver::Version::parse(current.strip_prefix('v').unwrap_or(current))
+    let current = semver::Version::parse(current.strip_prefix(['v', 'V']).unwrap_or(current))
         .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "当前版本号无法比较"))?;
     let mut result = catalog.browse(&input, page, false).await?;
     result.releases.retain(|release| {
         !release.prerelease
-            && semver::Version::parse(release.tag.strip_prefix('v').unwrap_or(&release.tag))
-                .is_ok_and(|version| version.pre.is_empty() && version > current)
+            && semver::Version::parse(release.tag.strip_prefix(['v', 'V']).unwrap_or(&release.tag))
+                .is_ok_and(|version| {
+                    version.pre.is_empty() && version.cmp_precedence(&current).is_gt()
+                })
     });
     // GitHub 按发布时间分页，过滤后为空或遇到旧版本也不能提前终止后续分页。
     Ok(result)
@@ -143,7 +145,7 @@ pub async fn check(catalog: &Catalog, repository: &str, current: &str) -> Update
                 match compare(current, &release.tag) {
                     Ok(_)
                         if semver::Version::parse(
-                            release.tag.strip_prefix('v').unwrap_or(&release.tag),
+                            release.tag.strip_prefix(['v', 'V']).unwrap_or(&release.tag),
                         )
                         .is_ok_and(|version| !version.pre.is_empty()) =>
                     {
@@ -236,4 +238,10 @@ mod tests {
             assert!(validate_update_link(input).is_err(), "{input:?}");
         }
     }
+}
+
+#[test]
+fn ignores_build_metadata() {
+    assert!(!compare("v1.0.0+1", "V1.0.0+9").unwrap());
+    assert!(compare("V1.0.0", "v1.0.1").unwrap());
 }

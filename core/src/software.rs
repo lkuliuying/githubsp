@@ -122,17 +122,7 @@ pub fn page(history: HistoryPage, favorites: &[Favorite]) -> SoftwarePage {
                 .as_ref()
                 .zip(latest_tag.as_ref())
                 .map(|(downloaded, latest)| downloaded != latest);
-            let file_state = if entry.file_state == "present"
-                && task
-                    .final_path
-                    .as_ref()
-                    .and_then(|path| std::fs::metadata(path).ok())
-                    .is_some_and(|metadata| metadata.len() != task.downloaded)
-            {
-                "changed_size".into()
-            } else {
-                entry.file_state
-            };
+            let file_state = file_state(task.final_path.as_deref(), task.downloaded).into();
             SoftwareFile {
                 task_id: task.id,
                 repository: task.details.repository,

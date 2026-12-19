@@ -96,7 +96,7 @@ pub struct Engine {
 /// 默认同时连接数。
 pub const DEFAULT_CONNECTIONS: u8 = 4;
 /// 每个分段至少 1 MiB；文件达到 2 MiB 才分段。
-const MIN_SEGMENT: u64 = 1024 * 1024;
+pub(crate) const MIN_SEGMENT: u64 = 1024 * 1024;
 
 /// 新任务使用的同时连接数，设置保存后立即对之后开始的下载生效。
 pub struct Connections(std::sync::atomic::AtomicUsize);
@@ -176,11 +176,11 @@ impl Engine {
         &self.network
     }
 
-    pub fn current_network(&self) -> Network {
+    pub fn current_network(&self) -> Arc<Network> {
         self.live_network
             .as_ref()
-            .map(|shared| (*shared.current()).clone())
-            .unwrap_or_else(|| self.network.clone())
+            .map(network::SharedNetwork::current)
+            .unwrap_or_else(|| Arc::new(self.network.clone()))
     }
 
     pub fn replace_network(&self, network: Network) {
@@ -256,13 +256,20 @@ impl Engine {
         reporter
             .emit(EngineUpdate::Status(TaskStatus::Probing, None))
             .await?;
-        crate::preflight::check_async(
-            record.task.directory.clone(),
-            record.task.total,
-            record.task.downloaded,
-        )
-        .await?;
+        crate::preflight::check_async(record.task.directory.clone(), None, 0).await?;
         let active_network = self.current_network();
+        if record
+            .task
+            .details
+            .preferred_route
+            .as_ref()
+            .is_some_and(|id| !active_network.routes.iter().any(|r| &r.id == id))
+        {
+            return Err(DownloadError::new(
+                ErrorKind::InvalidInput,
+                "指定的下载线路已移除，请重新选择线路",
+            ));
+        }
         let metadata = active_network.metadata(&source, &token).await.or_else(|| {
             record.task.total.map(|size| network::Metadata {
                 asset_id: record.task.details.asset_id,
@@ -410,10 +417,11 @@ impl Engine {
                 previous = None;
                 workspace.clear_parts()?;
             }
-            crate::preflight::check_async(
+            crate::preflight::check_parts_async(
                 record.task.directory.clone(),
                 probe.total,
                 checkpoint.downloaded(),
+                checkpoint.parts.len() == 1,
             )
             .await?;
             reporter
@@ -644,7 +652,7 @@ fn fresh_checkpoint(
 }
 
 struct Transfer {
-    network: Network,
+    network: Arc<Network>,
     url: String,
     filename: String,
     workspace: Workspace,
@@ -673,17 +681,15 @@ impl Transfer {
         if token.is_cancelled() {
             return Err(DownloadError::cancelled());
         }
-        let mut errors: Vec<_> = outcomes
+        outcomes
             .into_iter()
-            .filter_map(std::result::Result::err)
-            .collect();
-        if let Some(index) = errors
-            .iter()
-            .position(|error| error.kind != ErrorKind::Cancelled)
-        {
-            return Err(errors.remove(index));
-        }
-        errors.pop().map_or(Ok(()), Err)
+            .filter_map(Result::err)
+            .min_by_key(|e| match e.kind {
+                ErrorKind::Cancelled => 2,
+                ErrorKind::Network => 1,
+                _ => 0,
+            })
+            .map_or(Ok(()), Err)
     }
 
     /// 多分片场景下对单分片瞬时网络波动做局部重试，避免牵连其余健康连接。
@@ -727,6 +733,9 @@ impl Transfer {
     async fn part(&self, index: usize, token: CancellationToken) -> Result<()> {
         let checkpoint = self.checkpoint.lock().await.clone();
         let mut part = checkpoint.parts[index].clone();
+        if part.downloaded > 0 && part.length() == Some(part.downloaded) {
+            return Ok(());
+        }
         let path = self.workspace.part(index)?;
         let mut file = tokio::fs::OpenOptions::new()
             .create(true)
@@ -766,6 +775,7 @@ impl Transfer {
             }
             hasher
         };
+        let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, file);
         if part
             .length()
             .is_some_and(|length| length == part.downloaded)
@@ -832,50 +842,64 @@ impl Transfer {
         let html_type = network::is_html_type(&response);
         // 分段越多，每段保存恢复点的间隔越长，避免频繁写盘。
         let commit_every = Duration::from_millis(250 * checkpoint.parts.len().max(2) as u64);
-        let mut first = true;
+        let mut prefix = Vec::with_capacity(512);
+        let mut sniff = true;
         let mut announced_data = false;
         let mut last_commit = Instant::now();
-        let outcome = loop {
+        let outcome = 'transfer: loop {
             let chunk = tokio::select! {
                 _ = token.cancelled() => break Err(DownloadError::cancelled()),
                 result = tokio::time::timeout(self.network.idle_timeout, response.chunk()) => match result {
                     Ok(Ok(value)) => value,
                     Ok(Err(error)) => break Err(error.into()),
-                    Err(_) => break Err(DownloadError::new(ErrorKind::Network, "连续 30 秒未收到下载数据")),
+                    Err(_) => break Err(DownloadError::new(ErrorKind::Network, format!("连续 {} 秒未收到下载数据",self.network.idle_timeout.as_secs()))),
                 }
             };
-            let Some(chunk) = chunk else {
-                break Ok(());
-            };
-            if first {
-                if let Err(error) = network::reject_error_page(&chunk, html_type, &self.filename) {
-                    break Err(error);
+            let eof = chunk.is_none();
+            let mut bytes = chunk.as_deref().unwrap_or_default();
+            let mut head = &[][..];
+            if sniff {
+                let (start, rest) = bytes.split_at(bytes.len().min(512 - prefix.len()));
+                prefix.extend_from_slice(start);
+                if !eof && prefix.len() < 512 {
+                    continue;
                 }
-                first = false;
+                network::reject_error_page(&prefix, html_type, &self.filename)?;
+                head = &prefix;
+                bytes = rest;
+                sniff = false;
             }
-            if part
-                .length()
-                .is_some_and(|length| part.downloaded + chunk.len() as u64 > length)
+            for chunk in [head, bytes]
+                .into_iter()
+                .flat_map(|b| b.chunks(self.limiter.chunk_size()))
             {
-                break Err(network::protocol("收到的数据超出了请求范围"));
-            }
-            if let Err(error) = self.limiter.consume(chunk.len(), &token).await {
-                break Err(error);
-            }
-            if let Err(error) = file.write_all(&chunk).await {
-                break Err(error.into());
-            }
-            if !announced_data && !chunk.is_empty() {
-                if let Err(error) = self.reporter.emit(EngineUpdate::DataReceived).await {
-                    break Err(error);
+                if part
+                    .length()
+                    .is_some_and(|length| part.downloaded + chunk.len() as u64 > length)
+                {
+                    break 'transfer Err(network::protocol("收到的数据超出了请求范围"));
                 }
-                announced_data = true;
+                if let Err(error) = self.limiter.consume(chunk.len(), &token).await {
+                    break 'transfer Err(error);
+                }
+                if let Err(error) = file.write_all(chunk).await {
+                    break 'transfer Err(error.into());
+                }
+                if !announced_data && !chunk.is_empty() {
+                    if let Err(error) = self.reporter.emit(EngineUpdate::DataReceived).await {
+                        break 'transfer Err(error);
+                    }
+                    announced_data = true;
+                }
+                hasher.update(chunk);
+                part.downloaded += chunk.len() as u64;
+                if last_commit.elapsed() >= commit_every {
+                    self.commit(index, part.clone(), &hasher, &mut file).await?;
+                    last_commit = Instant::now();
+                }
             }
-            hasher.update(&chunk);
-            part.downloaded += chunk.len() as u64;
-            if last_commit.elapsed() >= commit_every {
-                self.commit(index, part.clone(), &hasher, &mut file).await?;
-                last_commit = Instant::now();
+            if eof {
+                break Ok(());
             }
         };
         self.commit(index, part.clone(), &hasher, &mut file).await?;
@@ -894,10 +918,10 @@ impl Transfer {
         index: usize,
         mut part: Part,
         hasher: &Sha256,
-        file: &mut tokio::fs::File,
+        file: &mut tokio::io::BufWriter<tokio::fs::File>,
     ) -> Result<()> {
         file.flush().await?;
-        file.sync_data().await?;
+        file.get_ref().sync_data().await?;
         part.sha256 = format!("{:x}", hasher.clone().finalize());
         self.reporter
             .update_checkpoint(&self.checkpoint, |checkpoint| {

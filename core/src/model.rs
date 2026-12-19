@@ -125,7 +125,10 @@ pub struct Publication {
 
 impl Checkpoint {
     pub fn downloaded(&self) -> u64 {
-        self.parts.iter().map(|part| part.downloaded).sum()
+        self.parts
+            .iter()
+            .map(|part| part.downloaded)
+            .fold(0, u64::saturating_add)
     }
 }
 
@@ -383,7 +386,7 @@ impl AgentSettings {
             ));
         }
         for root in &self.allowed_directories {
-            if !root.is_absolute() || !root.is_dir() {
+            if !root.is_absolute() || (self.enabled && !root.is_dir()) {
                 return Err(DownloadError::new(
                     ErrorKind::InvalidInput,
                     "Agent 允许目录必须是已存在的绝对目录",
@@ -434,7 +437,7 @@ pub struct Favorite {
     pub next_check: Option<u64>,
     pub error: Option<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseSummary {
     pub id: u64,
@@ -499,6 +502,26 @@ pub struct WatchState {
     pub schema: u32,
     /// key 为小写 `owner/repo`。
     pub repositories: std::collections::BTreeMap<String, WatchEntry>,
+}
+
+impl WatchEntry {
+    pub(crate) fn remap_release(&mut self, old: u64, new: u64) {
+        if old == new {
+            return;
+        }
+        if self.acked_release_id == Some(old) {
+            self.acked_release_id = Some(new);
+        }
+        if self.notified_release_id == Some(old) {
+            self.notified_release_id = Some(new);
+        }
+        if self.skipped_release_ids.contains(&old) {
+            self.skipped_release_ids.retain(|id| *id != old);
+            if !self.skipped_release_ids.contains(&new) {
+                self.skipped_release_ids.push(new);
+            }
+        }
+    }
 }
 
 impl Default for WatchState {

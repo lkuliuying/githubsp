@@ -64,10 +64,15 @@ pub struct Migration {
 
 pub fn overlap(a: &Path, b: &Path) -> bool {
     #[cfg(windows)]
-    let (a, b) = (
-        PathBuf::from(a.to_string_lossy().to_lowercase()),
-        PathBuf::from(b.to_string_lossy().to_lowercase()),
-    );
+    fn normalized(path: &Path) -> PathBuf {
+        let path = path.to_string_lossy().replace('/', "\\").to_lowercase();
+        if let Some(unc) = path.strip_prefix(r"\\?\unc\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        PathBuf::from(path.strip_prefix(r"\\?\").unwrap_or(&path))
+    }
+    #[cfg(windows)]
+    let (a, b) = (normalized(a), normalized(b));
     a.starts_with(&b) || b.starts_with(&a)
 }
 

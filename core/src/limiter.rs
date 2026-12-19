@@ -20,6 +20,12 @@ impl RateLimiter {
     pub fn set(&self, kib: u32) {
         self.rate.send_replace(kib);
     }
+    pub(crate) fn chunk_size(&self) -> usize {
+        match *self.rate.borrow() {
+            rate @ 1..=63 => (rate as usize * 512).min(4096),
+            _ => usize::MAX,
+        }
+    }
     pub async fn consume(&self, bytes: usize, token: &CancellationToken) -> Result<()> {
         let mut changes = self.rate.subscribe();
         let mut remaining = bytes as f64;
@@ -33,9 +39,11 @@ impl RateLimiter {
             }
             let delay = {
                 let mut budget = self.budget.lock().await;
+                let now = Instant::now();
                 let capacity = (rate / 10.0).max(1.0);
-                budget.1 = (budget.1 + budget.0.elapsed().as_secs_f64() * rate).min(capacity);
-                budget.0 = Instant::now();
+                budget.1 =
+                    (budget.1 + now.duration_since(budget.0).as_secs_f64() * rate).min(capacity);
+                budget.0 = now;
                 let granted = remaining.min(budget.1.floor());
                 budget.1 -= granted;
                 remaining -= granted;

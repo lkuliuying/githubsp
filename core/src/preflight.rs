@@ -34,6 +34,16 @@ fn directory_error(error: IoError) -> DownloadError {
     }
 }
 
+fn is_link(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x0400 != 0 {
+            return true;
+        }
+    }
+    metadata.file_type().is_symlink()
+}
 pub fn inspect_directory(directory: &Path) -> Result<DirectoryInspection> {
     if directory.as_os_str().is_empty()
         || directory
@@ -72,7 +82,7 @@ pub fn inspect_directory(directory: &Path) -> Result<DirectoryInspection> {
             Err(error) if error.kind() == IoErrorKind::NotFound => {
                 // 失效链接与不可访问的磁盘不能当成可递归创建的普通目录。
                 match std::fs::symlink_metadata(ancestor) {
-                    Ok(metadata) if metadata.file_type().is_symlink() => {
+                    Ok(metadata) if is_link(&metadata) => {
                         return Err(DownloadError::new(
                             ErrorKind::InvalidInput,
                             "保存路径包含失效链接，请选择有效目录",
@@ -147,18 +157,45 @@ pub async fn check_async(
     size: Option<u64>,
     downloaded: u64,
 ) -> Result<Preflight> {
-    tokio::task::spawn_blocking(move || check(&directory, size, downloaded))
+    check_parts_async(
+        directory,
+        size,
+        downloaded,
+        default_single(size, downloaded),
+    )
+    .await
+}
+fn default_single(size: Option<u64>, downloaded: u64) -> bool {
+    downloaded == 0 && size.is_some_and(|n| n < 2 * crate::engine::MIN_SEGMENT)
+}
+
+pub(crate) async fn check_parts_async(
+    directory: PathBuf,
+    size: Option<u64>,
+    downloaded: u64,
+    single: bool,
+) -> Result<Preflight> {
+    tokio::task::spawn_blocking(move || check_parts(&directory, size, downloaded, single))
         .await
         .map_err(|error| DownloadError::new(ErrorKind::Io, format!("目录预检查异常：{error}")))?
 }
 
 pub fn check(directory: &Path, size: Option<u64>, downloaded: u64) -> Result<Preflight> {
-    let directory = dunce::canonicalize(directory).map_err(|_| {
-        DownloadError::new(
-            ErrorKind::Permission,
-            "保存目录不存在或无法访问，请另选目录",
-        )
-    })?;
+    check_parts(
+        directory,
+        size,
+        downloaded,
+        default_single(size, downloaded),
+    )
+}
+
+fn check_parts(
+    directory: &Path,
+    size: Option<u64>,
+    downloaded: u64,
+    single: bool,
+) -> Result<Preflight> {
+    let directory = dunce::canonicalize(directory).map_err(directory_error)?;
     if !directory.is_dir() {
         return Err(DownloadError::new(
             ErrorKind::InvalidInput,
@@ -168,11 +205,20 @@ pub fn check(directory: &Path, size: Option<u64>, downloaded: u64) -> Result<Pre
     let mut probe = tempfile::Builder::new()
         .prefix(".githubsp-write-check-")
         .tempfile_in(&directory)
-        .map_err(|_| DownloadError::new(ErrorKind::Permission, "保存目录不可写，请另选目录"))?;
+        .map_err(|error| {
+            let mut error = DownloadError::from(error);
+            if error.kind == ErrorKind::Permission {
+                error.message = "保存目录不可写，请另选目录".into();
+            }
+            error
+        })?;
     probe.write_all(b"GitHubSP")?;
     probe.as_file().sync_all()?;
     let available = free_space(&directory)?;
-    let required = size.map(|size| size.saturating_sub(downloaded).saturating_add(size));
+    let required = size.map(|size| {
+        size.saturating_sub(downloaded)
+            .saturating_add(if single { 0 } else { size })
+    });
     ensure_space(available, required)?;
     Ok(Preflight {
         directory,
@@ -201,7 +247,11 @@ pub fn ensure_space(available: Option<u64>, required: Option<u64>) -> Result<()>
 #[cfg(windows)]
 fn free_space(directory: &Path) -> Result<Option<u64>> {
     use std::os::windows::ffi::OsStrExt;
-    let path: Vec<u16> = directory.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut path: Vec<u16> = directory.as_os_str().encode_wide().collect();
+    if path.starts_with(&[92, 92]) && path.last() != Some(&92) {
+        path.push(92);
+    }
+    path.push(0);
     let mut available = 0;
     // 路径以空字符结尾，输出指针在调用期间有效；采用当前用户实际可用额度。
     let result = unsafe {

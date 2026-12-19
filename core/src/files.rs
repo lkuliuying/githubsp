@@ -99,7 +99,7 @@ impl Workspace {
     pub fn clear_parts(&self) -> Result<()> {
         self.validate()?;
         for index in 0..MAX_PARTS {
-            let path = self.part(index)?;
+            let path = self.safe_file(&format!("part-{index}.bin"))?;
             match fs::remove_file(path) {
                 Ok(()) => (),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
@@ -167,10 +167,13 @@ impl Workspace {
         if checkpoint.parts.is_empty() || checkpoint.parts.len() > MAX_PARTS {
             return Ok(None);
         }
+        let mut buffer = vec![0; 256 * 1024];
         let mut next = 0;
         let mut hashers = Vec::with_capacity(checkpoint.parts.len());
         for (index, part) in checkpoint.parts.iter().enumerate() {
             if part.start != next
+                || (checkpoint.parts.len() > 1 && part.end.is_none())
+                || part.end == Some(u64::MAX)
                 || part.end.is_some_and(|end| end < part.start)
                 || part.length().is_some_and(|length| part.downloaded > length)
             {
@@ -188,7 +191,6 @@ impl Workspace {
             }
             let mut file = File::open(file_path(&path))?;
             let mut remaining = part.downloaded;
-            let mut buffer = vec![0; 256 * 1024];
             while remaining > 0 {
                 if token.is_cancelled() {
                     return Err(DownloadError::cancelled());
@@ -277,6 +279,7 @@ impl Workspace {
                 ));
             }
             drop(file);
+            let mut fallback = false;
             for suffix in 0..10000 {
                 if token.is_cancelled() {
                     return Err(DownloadError::cancelled());
@@ -305,8 +308,14 @@ impl Workspace {
                         });
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(_) => break,
+                    Err(_) => {
+                        fallback = true;
+                        break;
+                    }
                 }
+            }
+            if !fallback {
+                return Err(DownloadError::new(ErrorKind::Io, "目录中存在过多同名文件"));
             }
         }
         let mut output = tempfile::Builder::new()
@@ -495,19 +504,19 @@ fn move_noclobber(source: &Path, target: &Path) -> std::io::Result<()> {
         .chain(Some(0))
         .collect();
     // flags = 0 不覆盖已存在目标；若目标已存在，Windows 返回 ERROR_ALREADY_EXISTS (183)。
-    let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) };
-    if ok != 0 {
-        Ok(())
-    } else {
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(183) {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                error,
-            ))
-        } else {
-            Err(error)
+    let mut delays = [25, 50, 100].into_iter();
+    loop {
+        if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) } != 0 {
+            return Ok(());
         }
+        let error = std::io::Error::last_os_error();
+        if matches!(error.raw_os_error(), Some(32 | 5)) {
+            if let Some(ms) = delays.next() {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                continue;
+            }
+        }
+        return Err(error);
     }
 }
 

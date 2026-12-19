@@ -542,24 +542,30 @@ pub async fn dispatch(
             action: operation,
         } => manager.action(id, action(&operation)?).await,
         Request::BatchAction { action: operation } => {
+            if !matches!(operation.as_str(), "pause" | "resume" | "clear") {
+                return Err("不支持的批量操作".into());
+            }
             let snapshot = manager.snapshot().await.map_err(|e| e.to_string())?;
             if operation == "clear" {
                 manager.remove_completed(snapshot.history_revision).await
             } else {
                 let selected = snapshot.tasks.iter().filter(|t| match operation.as_str() {
-                    "resume" => t.status.resumable(),
+                    "resume" => t.status.resumable() || t.status == TaskStatus::WaitingNetwork,
                     "pause" => {
                         t.status.running()
                             || matches!(t.status, TaskStatus::Queued | TaskStatus::WaitingNetwork)
                     }
                     _ => false,
                 });
-                action(&operation)?;
+                let action = action(&operation)?;
                 for task in selected {
-                    manager
-                        .action(task.id.clone(), action(&operation)?)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                    if let Err(error) = manager.action(task.id.clone(), action).await {
+                        if error.kind != githubsp_lib::error::ErrorKind::InvalidInput
+                            || error.message != "当前状态不支持此操作"
+                        {
+                            return Err(error.to_string());
+                        }
+                    }
                 }
                 manager.snapshot().await
             }
@@ -787,19 +793,21 @@ pub async fn dispatch(
             .map(|_| Value::Null);
         }
         Request::OpenLink { url } => {
-            return tauri::async_runtime::spawn_blocking(move || {
-                system_actions::open_link(&url, false)
-            })
-            .await
-            .map_err(|e| e.to_string())?
-            .map(|_| Value::Null);
+            return tauri::async_runtime::spawn_blocking(move || system_actions::open_link(&url))
+                .await
+                .map_err(|e| e.to_string())?
+                .map(|_| Value::Null);
         }
         Request::Copy { text } => {
             if text.len() > 1_048_576 {
                 return Err("复制内容过长".into());
             }
             return tauri::async_runtime::spawn_blocking(move || {
-                system_actions::copy(&text, std::ptr::null_mut())
+                let owner = app
+                    .get_webview_window("main")
+                    .and_then(|window| window.hwnd().ok())
+                    .map_or(std::ptr::null_mut(), |handle| handle.0);
+                system_actions::copy(&text, owner)
             })
             .await
             .map_err(|e| e.to_string())?
@@ -820,8 +828,20 @@ pub async fn dispatch(
             }
             let limit = if manual { 1_048_576 } else { paste::AUTO_LIMIT };
             // 原始文字只在这里识别，界面只拿到识别结果。
-            let suggestion = tauri::async_runtime::spawn_blocking(move || {
-                system_actions::read_text(limit).and_then(|text| paste::recognize(&text))
+            let (sequence, suggestion) = tauri::async_runtime::spawn_blocking(move || {
+                use system_actions::ClipboardRead;
+                match system_actions::read_text(limit) {
+                    ClipboardRead::Busy => (known.unwrap_or_default(), None),
+                    ClipboardRead::Empty => (sequence, None),
+                    ClipboardRead::Text(text, actual) => {
+                        let suggestion = if manual || !system_actions::clipboard_is_own(actual) {
+                            paste::recognize(&text)
+                        } else {
+                            None
+                        };
+                        (actual, suggestion)
+                    }
+                }
             })
             .await
             .map_err(|e| e.to_string())?;

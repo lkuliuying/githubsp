@@ -8,14 +8,7 @@ use crate::{
         now_ms, CheckProgress, Favorite, ReleaseSummary, Settings, Snapshot, WatchEntry, WatchRule,
     },
 };
-use std::{
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -31,7 +24,7 @@ pub struct Library {
     manager: Manager,
     gate: Arc<Mutex<()>>,
     token: CancellationToken,
-    cancelled: Arc<AtomicBool>,
+    run_token: Arc<std::sync::Mutex<CancellationToken>>,
 }
 
 struct Checked {
@@ -104,7 +97,7 @@ impl Library {
             manager,
             gate: Arc::new(Mutex::new(())),
             token: CancellationToken::new(),
-            cancelled: Arc::new(AtomicBool::new(false)),
+            run_token: Arc::default(),
         }
     }
 
@@ -112,9 +105,12 @@ impl Library {
         self.token.cancel();
     }
 
-    /// 请求停止当前一轮检查；正在进行的单个网络请求结束后生效。
+    /// 请求停止当前一轮检查，同时取消正在进行的网络请求。
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
+        self.run_token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel();
     }
 
     pub fn start(&self) {
@@ -246,7 +242,6 @@ impl Library {
             .or_else(|| snapshot.last_directory.as_deref().map(PathBuf::from))
             .filter(|path| path.is_dir())
             .ok_or_else(|| DownloadError::new(ErrorKind::InvalidInput, "请先设置下载目录"))?;
-        let mut last = None;
         for asset in assets.into_iter().take(20) {
             let options = crate::model::CreateOptions {
                 asset_id: Some(asset.id),
@@ -255,18 +250,11 @@ impl Library {
                 preferred_route: None,
                 ..Default::default()
             };
-            last = Some(
-                self.manager
-                    .create_with(asset.url, directory.clone(), options)
-                    .await?,
-            );
+            self.manager
+                .create_with(asset.url, directory.clone(), options)
+                .await?;
         }
-        self.manager.ack_watch(Some(favorite.repository)).await?;
-        if let Some(snapshot) = last {
-            Ok(snapshot)
-        } else {
-            self.manager.snapshot().await
-        }
+        self.manager.ack_watch(Some(favorite.repository)).await
     }
 
     async fn run(&self, only: Option<Vec<String>>, manual: bool) -> Result<Snapshot> {
@@ -277,10 +265,11 @@ impl Library {
         if self.token.is_cancelled() {
             return Err(DownloadError::cancelled());
         }
-        self.cancelled.store(false, Ordering::SeqCst);
+        let token = self.token.child_token();
+        *self.run_token.lock().unwrap_or_else(|e| e.into_inner()) = token.clone();
         let snapshot = self.manager.snapshot().await?;
         let interval = snapshot.settings.watch_interval_ms;
-        let settings = snapshot.settings.clone();
+        let settings = snapshot.settings;
         let mut favorites: Vec<_> = snapshot
             .favorites
             .into_iter()
@@ -302,6 +291,9 @@ impl Library {
                 fresh && due
             })
             .collect();
+        if token.is_cancelled() {
+            return self.manager.snapshot().await;
+        }
         if favorites.is_empty() {
             self.manager
                 .checking(CheckProgress {
@@ -327,8 +319,8 @@ impl Library {
         let mut done = 0u32;
         let mut cancelled = false;
         let mut first_error = None;
-        while !favorites.is_empty() {
-            if self.cancelled.load(Ordering::SeqCst) || self.token.is_cancelled() {
+        'checks: while !favorites.is_empty() {
+            if token.is_cancelled() {
                 cancelled = true;
                 break;
             }
@@ -349,31 +341,48 @@ impl Library {
                     finished_at: None,
                 })
                 .await?;
-            let mut results = Vec::new();
-            let futures = chunk
-                .into_iter()
-                .map(|favorite| self.check_one(favorite, interval, &settings));
-            for result in futures_util::future::join_all(futures).await {
-                if self.cancelled.load(Ordering::SeqCst) {
+            let futures = chunk.into_iter().map(|favorite| {
+                let entry = snapshot
+                    .watch_state
+                    .entry(&favorite.repository)
+                    .cloned()
+                    .unwrap_or_default();
+                self.check_one(favorite, interval, &settings, entry, &token)
+            });
+            let results = futures_util::future::join_all(futures).await;
+            for result in results {
+                if token.is_cancelled() {
                     cancelled = true;
-                    break;
+                    break 'checks;
                 }
                 done += 1;
-                results.push(result);
-            }
-            for result in results {
                 match result {
                     Ok(checked) => {
                         let repository = checked.favorite.repository.clone();
-                        let entry = checked.entry.clone();
+                        let entry = checked.entry;
                         let had_assets = !checked.assets.is_empty();
                         let full = checked.release.clone();
                         let notify = checked.notify;
-                        let favorite = checked.favorite.clone();
-                        let fresh = self
+                        let favorite = checked.favorite;
+                        let fresh = match self
                             .manager
                             .update_watch_release(favorite.clone(), entry, notify, checked.release)
-                            .await?;
+                            .await
+                        {
+                            Ok(state) => state,
+                            Err(error) if error.kind == ErrorKind::InvalidInput => {
+                                first_error.get_or_insert(error);
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        if token.is_cancelled() {
+                            cancelled = true;
+                            break 'checks;
+                        }
+                        if !fresh.favorites.iter().any(|f| f.id == favorite.id) {
+                            continue;
+                        }
                         let mut entry = fresh
                             .watch_state
                             .entry(&repository)
@@ -409,6 +418,10 @@ impl Library {
                             failure = Some("自动下载未入队：请为项目选择有效的下载目录".to_owned());
                         }
                         for asset in assets {
+                            if token.is_cancelled() {
+                                cancelled = true;
+                                break 'checks;
+                            }
                             if let Some(directory) = directory.clone() {
                                 let options = crate::model::CreateOptions {
                                     asset_id: Some(asset.id),
@@ -428,6 +441,10 @@ impl Library {
                                 }
                             }
                         }
+                        if token.is_cancelled() {
+                            cancelled = true;
+                            break 'checks;
+                        }
                         if let Some(error) = failure {
                             let mut favorite = favorite;
                             favorite.error = Some(error);
@@ -446,6 +463,10 @@ impl Library {
                     }
                 }
             }
+            if cancelled || token.is_cancelled() {
+                cancelled = true;
+                break;
+            }
             self.manager
                 .checking(CheckProgress {
                     active: true,
@@ -463,7 +484,7 @@ impl Library {
                 total,
                 done,
                 current: None,
-                cancelled,
+                cancelled: cancelled || token.is_cancelled(),
                 finished_at: Some(now_ms()),
             })
             .await?;
@@ -479,36 +500,31 @@ impl Library {
         mut favorite: Favorite,
         interval: u64,
         settings: &Settings,
+        mut entry: WatchEntry,
+        token: &CancellationToken,
     ) -> Result<Checked> {
         let input = format!("https://github.com/{}", favorite.repository);
-        let rule = self
-            .manager
-            .snapshot()
-            .await
-            .ok()
-            .and_then(|snapshot| snapshot.watch_state.entry(&favorite.repository).cloned())
-            .unwrap_or_default();
-        let include_prerelease = rule.rule.include_prerelease || settings.watch_include_prerelease;
+        let include_prerelease = entry.rule.include_prerelease || settings.watch_include_prerelease;
         let result = tokio::select! {
-            _ = self.token.cancelled() => return Err(DownloadError::cancelled()),
-            result = self.catalog.browse(&input, 0, include_prerelease) => result
+            _ = token.cancelled() => return Err(DownloadError::cancelled()),
+            result = self.catalog.browse(&input,0,include_prerelease) => result
         };
-        let mut entry = self
-            .manager
-            .snapshot()
-            .await
-            .ok()
-            .and_then(|snapshot| snapshot.watch_state.entry(&favorite.repository).cloned())
-            .unwrap_or_default();
         favorite.last_checked = Some(now_ms());
         let mut request_failed = false;
         let release = match result {
-            Ok(page) => page
-                .releases
-                .into_iter()
-                .find(|release| include_prerelease || !release.prerelease),
+            Ok(page) => {
+                if page.renamed_from.is_some() {
+                    favorite.repository = page.repository;
+                }
+                page.releases
+                    .into_iter()
+                    .find(|release| include_prerelease || !release.prerelease)
+            }
             Err(error) if error.retryable() => {
-                match self.catalog.atom_latest(&favorite.repository).await {
+                match tokio::select! {
+                    _=token.cancelled()=>return Err(DownloadError::cancelled()),
+                    result=self.catalog.atom_latest(&favorite.repository)=>result
+                } {
                     Ok(release) => {
                         entry.failures = 0;
                         Some(release)
@@ -628,16 +644,8 @@ fn apply_watch_release(
         .is_some_and(|latest| latest.tag == summary.tag);
     let notify = previous.is_some() && !same_tag && !favorite.seen.contains(&summary.id);
     if same_tag {
-        if entry.acked_release_id == previous {
-            entry.acked_release_id = Some(summary.id);
-        }
-        if entry.notified_release_id == previous {
-            entry.notified_release_id = Some(summary.id);
-        }
-        if previous.is_some_and(|id| entry.skipped_release_ids.contains(&id))
-            && !entry.skipped_release_ids.contains(&summary.id)
-        {
-            entry.skipped_release_ids.push(summary.id);
+        if let Some(old) = previous {
+            entry.remap_release(old, summary.id);
         }
     }
     if !favorite.seen.contains(&summary.id) {

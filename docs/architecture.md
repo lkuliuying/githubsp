@@ -1,6 +1,6 @@
 # 项目架构与开发历史
 
-本文基于仓库现行主干（源码版本 v0.5.0）维护，覆盖 `core/`、`desktop/`、`integrations/`、`scripts/` 与 `docs/` 的整体分层、运行时结构与模块依赖。
+本文基于仓库现行主干（源码版本 v0.5.1）维护，覆盖 `core/`、`desktop/`、`integrations/`、`scripts/` 与 `docs/` 的整体分层、运行时结构与模块依赖。
 
 - [一、整体架构](#一整体架构)
 - [二、运行时分层](#二运行时分层)
@@ -16,7 +16,7 @@
 flowchart TB
     subgraph ROOT["githubsp/ 仓库根目录"]
         direction TB
-        WS["Cargo.toml<br/>workspace：core + desktop/src-tauri<br/>统一版本 0.5.0"]
+        WS["Cargo.toml<br/>workspace：core + desktop/src-tauri<br/>统一版本 0.5.1"]
 
         subgraph DESKTOP["desktop/ 桌面程序"]
             direction TB
@@ -80,7 +80,7 @@ flowchart TB
     end
 
     subgraph CORELIB["Rust 核心 core/src"]
-        MGR["manager.rs<br/>任务调度、状态快照、workspace-state"]
+        MGR["manager/<br/>并发调度、状态快照、关注与设置"]
         CAT["catalog.rs<br/>GitHub API / Atom 读取"]
         LIB["library.rs<br/>关注清单定时检查"]
         ENG["engine.rs<br/>分段下载、续传"]
@@ -117,15 +117,18 @@ flowchart TB
 
 ## 三、Rust 核心模块依赖
 
-依据各文件里的 `use crate::…` 整理。`manager.rs` 是调度中心，引用的模块最多；`error.rs` 和 `model.rs` 被大部分模块共用，为了图面清楚只画出主要依赖。
+`core/src/manager/` 通过单个 Actor 协调写入，支持同时下载 1–3 个任务。常规查询复用只读连接，导出备份使用独立连接。更新事件仍存放在 `settings` 表的 `update_ledger` 中，最多保留 400 条，每条正文最多 64 KiB，每条保留最近 128 个下载任务标识。网络设置保存后，新请求立即使用新配置。
+
+`error.rs` 和 `model.rs` 被大部分模块共用，为了图面清楚只画出主要依赖。
 
 ```mermaid
 flowchart LR
     subgraph ENTRY["调度"]
-        manager["manager<br/>+ manager/reads<br/>+ manager/route_ux"]
+        manager["manager/mod<br/>scheduler / reads / route_ux<br/>settings / watch"]
     end
 
     subgraph SRC["来源解析"]
+        paste["paste<br/>剪贴板识别"]
         source["source<br/>地址解析"]
         intake["intake<br/>批量附件链接"]
         catalog["catalog<br/>Release 与附件"]
@@ -155,6 +158,7 @@ flowchart LR
     end
 
     subgraph DATA["数据"]
+        credentials["credentials<br/>Windows 凭据库"]
         store["store<br/>+ backup / migration<br/>+ compatibility"]
         history["history<br/>分页"]
         relocation["relocation<br/>数据目录迁移"]
@@ -162,10 +166,12 @@ flowchart LR
     end
 
     manager --> catalog & engine & files & history & network & preflight & route_policy & software & source & update_center & watchlist
-    intake --> catalog
-    catalog --> network & source
+    manager --> store & credentials
+    paste --> source
+    intake --> catalog & manager
+    catalog --> network & source & paste
     selection --> catalog
-    library --> selection & source
+    library --> selection & manager & catalog
     engine --> files & limiter & network_settings & preflight & route_policy
     network --> network_settings & source
     watchlist --> preflight & source
@@ -199,16 +205,22 @@ githubsp/
 │   └── src/
 │       ├── lib.rs                      # 模块出口
 │       ├── error.rs                    # 统一错误类型
-│       ├── model.rs                    # 任务、设置、收藏等共享数据结构（552 行）
-│       ├── manager.rs                  # 任务调度中心、状态快照（2381 行，全仓最大）
+│       ├── model.rs                    # 任务、设置、收藏等共享数据结构
 │       ├── manager/
-│       │   ├── reads.rs                # 只读查询
-│       │   └── route_ux.rs             # 换线确认与线路提示
+│       │   ├── mod.rs                  # 任务命令、状态快照与生命周期
+│       │   ├── scheduler.rs            # 并发调度、排序、任务状态与完成处理
+│       │   ├── settings.rs             # 设置、网络热更新与线路检测
+│       │   ├── reads.rs                # 只读查询、独立备份连接
+│       │   ├── route_ux.rs             # 换线建议、确认与网络恢复
+│       │   └── watch.rs                # 收藏、关注规则与更新状态
+│       ├── credentials.rs              # GitHub Token 与 Windows 凭据库
+│       ├── logging.rs                  # 核心日志接口
+│       ├── paste.rs                    # 粘贴内容与跳转链接识别
 │       ├── source.rs                   # GitHub 仓库 / Release / 附件地址解析
 │       ├── intake.rs                   # 批量附件链接收集（每批最多 100）
 │       ├── catalog.rs                  # Release 列表、附件大小、Atom 降级
 │       ├── selection.rs                # 按平台、架构、安装版/便携版匹配附件
-│       ├── engine.rs                   # 下载引擎：多连接分段（默认 4，>2 MiB 才分段）
+│       ├── engine.rs                   # 下载引擎：多连接分段（默认 4，≥2 MiB 才分段）
 │       ├── files.rs                    # 分片文件、合并与成品落盘
 │       ├── limiter.rs                  # 下载限速
 │       ├── preflight.rs                # 下载目录检查、重复项识别
@@ -236,7 +248,7 @@ githubsp/
 │       │   └── fixtures/               # 旧版数据结构样本，用于兼容测试
 │       │       ├── v020/{model.rs, store.rs}
 │       │       └── v023/{model.rs, store.rs}
-│       ├── tests.rs                    # 下载、续传、换线测试（1944 行）
+│       ├── tests.rs                    # 下载、续传、换线测试
 │       ├── tests_v2.rs
 │       ├── diagnostics_tests.rs
 │       └── route_experience_tests.rs
@@ -256,18 +268,27 @@ githubsp/
 │   │   ├── main.tsx                    # 入口
 │   │   ├── App.tsx                     # 主窗口外壳、侧栏、页面切换
 │   │   ├── NoticeApp.tsx               # 独立的下载完成提醒窗
-│   │   ├── styles.css                  # 语义色变量、主题色、深浅色
+│   │   ├── styles.css                  # 按顺序导入各模块样式
+│   │   ├── styles/
+│   │   │   ├── reset.css、base.css、themes-motion.css
+│   │   │   ├── views-core.css、views-software.css、compact-settings.css
+│   │   │   └── notice.css、rail.css     # 提醒窗与右侧栏
 │   │   ├── assets/
 │   │   │   ├── app-icon.svg            # 原创应用图标
 │   │   │   └── tray-icon.svg
 │   │   ├── views/                      # 4 个页面
+│   │   │   ├── RailPanels.tsx          # 队列、软件与新建下载右侧面板
 │   │   │   ├── Queue.tsx               # 下载队列（首页、快速下载栏、已完成）
 │   │   │   ├── NewDownload.tsx         # 新建下载
 │   │   │   ├── MySoftware.tsx          # 我的软件 + 更新动态
-│   │   │   ├── Settings.tsx            # 设置（7 个分类，1251 行）
+│   │   │   ├── Settings.tsx            # 设置（7 个分类）
 │   │   │   ├── Routes.tsx              # 线路检测（嵌在设置 → 网络）
 │   │   │   └── Updates.tsx             # 更新动态列表
 │   │   ├── components/
+│   │   │   ├── ClipboardPrompt.tsx     # 剪贴板链接提示
+│   │   │   ├── PageRail.tsx            # 宽屏右侧栏布局
+│   │   │   ├── Markdown.tsx、CopyButton.tsx、Tooltip.tsx
+│   │   │   ├── RollingNumber.tsx、SpeedLimitPopover.tsx
 │   │   │   ├── Navigation.tsx          # 侧栏与弹簧滑块
 │   │   │   ├── PageHost.tsx            # 页面保活（hidden + inert）
 │   │   │   ├── PageActivity.tsx        # 页面可见状态
@@ -279,6 +300,8 @@ githubsp/
 │   │   │   ├── common.tsx
 │   │   │   └── ui/{button, dialog, input}.tsx
 │   │   └── lib/
+│   │       ├── actions.ts、clipboard.ts、pasteSource.ts、navigation.ts
+│   │       ├── useDragSort.ts、useSpringThumb.ts
 │   │       ├── api.ts                  # 唯一 IPC 入口
 │   │       ├── model.ts                # 前端数据类型与格式化
 │   │       ├── source.ts               # 输入内容识别（仓库 / 附件链接）
@@ -291,7 +314,7 @@ githubsp/
 │       ├── Cargo.toml
 │       ├── build.rs
 │       ├── tauri.conf.json             # 窗口、打包、安装器配置
-│       ├── capabilities/main.json      # 前端可用权限
+│       ├── capabilities/{main,notice}.json  # 主窗口与提醒窗分别授权
 │       ├── icons/                      # 32、128、128@2x、ico、托盘图标
 │       └── src/
 │           ├── main.rs                 # 启动、托盘、窗口、退出保存
@@ -349,17 +372,6 @@ githubsp/
     │   └── local-v0.3.2 / local-v0.4.0 / local-v0.6.0 / local-v0.7.0 .md
     └── images/{queue, software, settings}.png      # README 截图
 ```
-
-各部分体量（按文件数和代码行数估算）：
-
-| 部分 | 文件数 | 说明 |
-| --- | --- | --- |
-| `core/` | 47 | Rust 约 1.8 万行，其中测试与兼容样本约 5200 行 |
-| `desktop/src/` | 35 | TypeScript/TSX，4 个页面合计约 4100 行 |
-| `desktop/src-tauri/` | 16 | Rust 约 2700 行 |
-| `integrations/agent-tools/` | 21 | Node.js 插件快照 |
-| `scripts/` | 16 | PowerShell 与 Node 验收脚本 |
-| `docs/` | 17（含本文） | 说明、设计、发布、阶段记录、截图 |
 
 ## 五、开发历史
 

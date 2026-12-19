@@ -103,13 +103,16 @@ pub fn parse_resource(input: &str) -> Result<Resource> {
         [releases, latest] if releases == "releases" && latest == "latest" => {
             Ok(Resource::Latest(repo, None))
         }
-        [releases, tag, version]
-            if releases == "releases"
-                && tag == "tag"
-                && !version.is_empty()
-                && !version.chars().any(char::is_control) =>
-        {
-            Ok(Resource::Release(repo, version.clone()))
+        [releases, tag, versions @ ..] if releases == "releases" && tag == "tag" => {
+            let version = versions.join("/");
+            if input.trim().ends_with('/')
+                || version.split('/').any(|part| {
+                    matches!(part, "" | "." | "..") || part.chars().any(char::is_control)
+                })
+            {
+                return Err(invalid());
+            }
+            Ok(Resource::Release(repo, version))
         }
         [releases, latest, download, name]
             if releases == "releases" && latest == "latest" && download == "download" =>
@@ -206,16 +209,19 @@ pub fn validate_filename(filename: &str) -> Result<()> {
         .split('.')
         .next()
         .unwrap_or_default()
+        .trim_end_matches(' ')
         .to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ["COM", "LPT"].iter().any(|prefix| {
-            stem.strip_prefix(prefix).is_some_and(|suffix| {
-                matches!(
-                    suffix,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-        });
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    });
     if filename.is_empty()
         || filename.encode_utf16().count() > 200
         || filename.ends_with(['.', ' '])
@@ -232,4 +238,18 @@ pub fn validate_filename(filename: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[test]
+fn nested_tags_and_windows_devices() {
+    for name in ["NUL .zip", "CON .txt", "CONIN$", "conout$.bin"] {
+        assert!(validate_filename(name).is_err());
+    }
+    let prefix = "https://github.com/a/b/releases/tag/";
+    assert!(
+        matches!(parse_resource(&format!("{prefix}cli/v1")),Ok(Resource::Release(_,tag)) if tag=="cli/v1")
+    );
+    for tag in ["cli//v1", "cli/../v1", "cli/%2e/v1", "cli/%00", "cli%2F.."] {
+        assert!(parse_resource(&format!("{prefix}{tag}")).is_err());
+    }
 }

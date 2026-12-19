@@ -24,6 +24,7 @@ pub struct Service {
     pub shutdown_done: AtomicBool,
     pub agent_error: std::sync::OnceLock<String>,
     pub exit_ready: AtomicBool,
+    agent_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub agent_stop: watch::Sender<bool>,
 }
 
@@ -36,9 +37,11 @@ impl Service {
             .map_err(|e| e.to_string())?;
         let settings = store.settings().map_err(|e| e.to_string())?;
         store.close().map_err(|e| e.to_string())?;
-        let token = githubsp_lib::credentials::get_token(&directory)
-            .ok()
-            .flatten();
+        crate::log::init(&directory, settings.log_enabled);
+        let token = githubsp_lib::credentials::get_token(&directory).unwrap_or_else(|error| {
+            crate::log::write("warn", &format!("读取 GitHub Token 失败：{error}"));
+            None
+        });
         let network =
             githubsp_lib::network::Network::production_with_token(&settings.network, token)
                 .map_err(|e| e.to_string())?;
@@ -46,27 +49,21 @@ impl Service {
         let engine = Engine::production_shared(shared_network.clone());
         let catalog = Catalog::new_shared(shared_network);
         let (send, state) = watch::channel(None::<Arc<Snapshot>>);
-        let initial = send.clone();
-        let manager = Manager::start(
-            &directory.join("tasks.sqlite3"),
-            engine,
-            Arc::new(move |snapshot| {
-                send.send_if_modified(|old| {
-                    if old
-                        .as_ref()
-                        .is_some_and(|old| old.revision >= snapshot.revision)
-                    {
-                        return false;
-                    }
-                    *old = Some(Arc::new(snapshot));
-                    true
-                });
-            }),
-        )
-        .map_err(|e| e.to_string())?;
-        initial.send_replace(Some(Arc::new(
-            manager.snapshot().await.map_err(|e| e.to_string())?,
-        )));
+        let publish = Arc::new(move |snapshot: Snapshot| {
+            send.send_if_modified(|old| {
+                if old
+                    .as_ref()
+                    .is_some_and(|old| old.revision >= snapshot.revision)
+                {
+                    return false;
+                }
+                *old = Some(Arc::new(snapshot));
+                true
+            });
+        });
+        let manager = Manager::start(&directory.join("tasks.sqlite3"), engine, publish.clone())
+            .map_err(|e| e.to_string())?;
+        publish(manager.snapshot().await.map_err(|e| e.to_string())?);
         let library = Library::new(catalog.clone(), manager.clone());
         let (agent_stop, _) = watch::channel(false);
         let service = Arc::new(Self {
@@ -83,13 +80,19 @@ impl Service {
             shutdown_done: AtomicBool::new(false),
             agent_error: std::sync::OnceLock::new(),
             exit_ready: AtomicBool::new(false),
+            agent_task: Mutex::new(None),
             agent_stop,
         });
         if settings.agent.enabled {
-            if let Err(error) = crate::agent::start(service.clone()) {
-                let message = format!("本机 Agent 接口启动失败，其他功能仍可使用：{error}");
-                crate::log::write("error", &message);
-                let _ = service.agent_error.set(message);
+            match crate::agent::start(service.clone()) {
+                Ok(task) => {
+                    *service.agent_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task)
+                }
+                Err(error) => {
+                    let message = format!("本机 Agent 接口启动失败，其他功能仍可使用：{error}");
+                    crate::log::write("error", &message);
+                    let _ = service.agent_error.set(message);
+                }
             }
         }
         Ok(service)
@@ -100,6 +103,16 @@ impl Service {
         self.agent_stop.send_replace(true);
         self.catalog.stop();
         self.library.stop();
+        let task = self
+            .agent_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(task) = task {
+            if let Err(error) = task.await {
+                crate::log::write("warn", &format!("Agent 接口退出异常：{error}"));
+            }
+        }
         let result = self
             .manager
             .shutdown()

@@ -229,6 +229,7 @@ impl Catalog {
                 } else {
                     let (tx, _) = tokio::sync::watch::channel(false);
                     let tx = Arc::new(tx);
+                    cache.inflight.retain(|_, w| w.strong_count() > 0);
                     cache.inflight.insert(key.clone(), Arc::downgrade(&tx));
                     let etag = cache.entries.get(&key).and_then(|v| v.etag.clone());
                     break (network, auth_generation, url, key, etag, tx);
@@ -705,7 +706,14 @@ impl Catalog {
                 bytes.extend_from_slice(&chunk);
             }
             let body = String::from_utf8_lossy(&bytes).into_owned();
-            parse_atom(&body, &repository)
+            let canonical = response
+                .url()
+                .path()
+                .strip_prefix('/')
+                .and_then(|p| p.strip_suffix("/releases.atom"))
+                .filter(|repo| repo.split('/').count() == 2)
+                .ok_or_else(|| DownloadError::new(ErrorKind::Protocol, "版本源重定向地址无效"))?;
+            parse_atom(&body, canonical)
                 .ok_or_else(|| DownloadError::new(ErrorKind::Protocol, "版本源中没有可用版本"))
         };
         let result = tokio::select! {
@@ -732,13 +740,16 @@ impl Catalog {
         match parse_resource(input)? {
             Resource::Asset(url) => {
                 // 标准直链不依赖目录 API 成功，下载核心仍会重新获取官方摘要。
+                let source = parse_release_url(&url)?;
                 let asset = self.browse(&url, 0, true).await.ok().and_then(|page| {
+                    let renamed = page.renamed_from.is_some();
                     page.releases
                         .into_iter()
+                        .filter(|r| r.tag == source.tag)
                         .flat_map(|r| r.assets)
-                        .find(|a| a.url == url)
+                        .find(|a| a.url == url || (renamed && a.name == source.filename))
                 });
-                Ok((url, asset))
+                Ok((asset.as_ref().map_or(url, |a| a.url.clone()), asset))
             }
             Resource::Latest(_, Some(_)) => {
                 let page = self.browse(input, 0, false).await?;
@@ -940,9 +951,6 @@ fn strip_tags(value: &str) -> String {
 fn parse_atom(body: &str, repository: &str) -> Option<Release> {
     let entry = xml_block(body, "entry")?;
     let tag = xml_text(entry, "title").unwrap_or_default();
-    if tag.is_empty() {
-        return None;
-    }
     let link = entry
         .find("<link")
         .and_then(|start| {
@@ -971,14 +979,18 @@ fn parse_atom(body: &str, repository: &str) -> Option<Release> {
         .map(|value| strip_tags(&value))
         .unwrap_or_default();
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in tag.as_bytes() {
+    for byte in format!("{}:{release_tag}", repository.to_ascii_lowercase()).as_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x1000_0000_01b3);
     }
     Some(Release {
         id: hash.max(1),
+        name: if tag.trim().is_empty() {
+            release_tag.clone()
+        } else {
+            tag
+        },
         tag: release_tag,
-        name: tag,
         prerelease: false,
         url: link,
         notes,
@@ -1119,6 +1131,10 @@ mod tests {
         let release = parse_atom(feed, "lkuliuying/githubsp").expect("应解析真实 GitHub Atom feed");
         assert_eq!(release.tag, "v0.5.0");
         assert_eq!(release.name, "GitHubSP v0.5.0");
+        let unnamed =
+            parse_atom(&feed.replace("GitHubSP v0.5.0", ""), "LKULIUYING/githubsp").unwrap();
+        assert_eq!(unnamed.id, release.id);
+        assert_eq!(unnamed.name, release.tag);
         assert!(release.atom);
         assert_eq!(
             release.url,

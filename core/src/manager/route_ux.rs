@@ -12,9 +12,9 @@ pub(super) struct RouteRuntime {
     pub cooldowns: HashMap<String, Instant>,
     ready_since: HashMap<String, Instant>,
     dismissed_until: HashMap<String, Instant>,
-    next_probe: HashMap<String, Instant>,
+    pub next_probe: HashMap<String, Instant>,
     pub job: Option<SuggestionJob>,
-    pub first_route: Option<(String, String)>,
+    pub first_route: HashMap<String, String>,
 }
 
 impl RouteRuntime {
@@ -35,7 +35,7 @@ impl RouteRuntime {
             dismissed_until: HashMap::new(),
             next_probe: HashMap::new(),
             job: None,
-            first_route: None,
+            first_route: HashMap::new(),
         }
     }
 }
@@ -88,9 +88,8 @@ impl Actor {
         }
     }
 
-    fn recovery_delay(&self, task: &Task, clock: &RecoveryClock) -> Duration {
-        let now = Instant::now();
-        let routes = self.engine.current_network().routes;
+    fn recovery_delay(&self, task: &Task, clock: &RecoveryClock, now: Instant) -> Duration {
+        let routes = &self.engine.current_network().routes;
         let cooldown = routes
             .iter()
             .filter(|route| {
@@ -110,18 +109,14 @@ impl Actor {
         clock.wait.max(cooldown)
     }
 
-    pub(super) fn project_route_state(&self, task: &mut Task) {
+    pub(super) fn project_route_state(&self, task: &mut Task, has_queued: bool) {
         let now = Instant::now();
         if let Some(clock) = self.route_ux.recoveries.get(&task.id) {
             task.details.recovery_info = Some(RecoveryInfo {
                 remaining_ms: millis(clock.remaining),
-                retry_in_ms: millis(self.recovery_delay(task, clock)),
+                retry_in_ms: millis(self.recovery_delay(task, clock, now)),
                 waiting_for_slot: task.status == TaskStatus::WaitingNetwork
-                    && (!self.has_slot()
-                        || self
-                            .records
-                            .iter()
-                            .any(|record| record.task.status == TaskStatus::Queued)),
+                    && (!self.has_slot() || has_queued),
             });
         }
         if let Some(active) = self.actives.get(&task.id) {
@@ -144,22 +139,24 @@ impl Actor {
     }
 
     pub(super) fn next_recovery(&self) -> Option<usize> {
+        let now = Instant::now();
         self.records
             .iter()
             .enumerate()
             .filter(|(_, record)| record.task.status == TaskStatus::WaitingNetwork)
             .filter_map(|(index, record)| {
                 let clock = self.route_ux.recoveries.get(&record.task.id)?;
-                (!clock.remaining.is_zero() && self.recovery_delay(&record.task, clock).is_zero())
-                    .then_some((
-                        index,
-                        self.route_ux
-                            .ready_since
-                            .get(&record.task.id)
-                            .copied()
-                            .unwrap_or_else(Instant::now),
-                        record.task.details.queue_position,
-                    ))
+                (!clock.remaining.is_zero()
+                    && self.recovery_delay(&record.task, clock, now).is_zero())
+                .then_some((
+                    index,
+                    self.route_ux
+                        .ready_since
+                        .get(&record.task.id)
+                        .copied()
+                        .unwrap_or(now),
+                    record.task.details.queue_position,
+                ))
             })
             .min_by_key(|(_, ready, position)| (*ready, *position))
             .map(|(index, _, _)| index)
@@ -215,6 +212,7 @@ impl Actor {
     }
 
     pub(super) fn stop_route_work(&mut self, id: &str) {
+        self.route_ux.first_route.remove(id);
         self.clear_recovery(id);
         self.cancel_suggestion_for(id, "任务已停止，本次换线未执行");
         if let Some(active) = self.actives.get_mut(id) {
@@ -252,7 +250,7 @@ impl Actor {
                     self.persist(index, record)?;
                 }
             } else if self
-                .recovery_delay(&self.records[index].task, clock)
+                .recovery_delay(&self.records[index].task, clock, now)
                 .is_zero()
             {
                 self.route_ux.ready_since.entry(id).or_insert(now);
@@ -301,53 +299,53 @@ impl Actor {
     }
 
     fn maybe_suggest(&mut self) {
-        let active_ids: Vec<String> = self.actives.keys().cloned().collect();
-        let mut candidate: Option<(usize, String, f64)> = None;
-        for id in &active_ids {
-            if let Some(ctx) = self.slow_context_for(id) {
-                if candidate.is_none() {
-                    candidate = Some(ctx);
+        let now = Instant::now();
+        let network = self.engine.current_network();
+        let mut selected = None;
+        for id in self.actives.keys() {
+            let Some((index, route, _)) = self.slow_context_for(id) else {
+                if let Some(record) = self.records.iter_mut().find(|r| r.task.id == *id) {
+                    record.task.details.route_suggestion = None;
                 }
-            } else if let Some(record) = self.records.iter_mut().find(|r| r.task.id == *id) {
-                record.task.details.route_suggestion = None;
+                continue;
+            };
+            if selected.is_some()
+                || self.diagnostic.is_some()
+                || self.route_ux.job.is_some()
+                || self.records[index].task.details.route_suggestion.is_some()
+                || self
+                    .route_ux
+                    .next_probe
+                    .get(id)
+                    .is_some_and(|until| *until > now)
+                || self
+                    .route_ux
+                    .dismissed_until
+                    .get(id)
+                    .is_some_and(|until| *until > now)
+            {
+                continue;
+            }
+            let routes: Vec<_> = network
+                .routes
+                .iter()
+                .filter(|candidate| {
+                    candidate.id != route
+                        && self
+                            .route_ux
+                            .cooldowns
+                            .get(&candidate.id)
+                            .is_none_or(|until| *until <= now)
+                })
+                .cloned()
+                .collect();
+            if !routes.is_empty() {
+                selected = Some((index, route, routes));
             }
         }
-        let Some((index, route, _)) = candidate else {
-            return;
-        };
-        let now = Instant::now();
-        let task = &self.records[index].task;
-        if self.diagnostic.is_some()
-            || self.route_ux.job.is_some()
-            || task.details.route_suggestion.is_some()
-            || self
-                .route_ux
-                .next_probe
-                .get(&task.id)
-                .is_some_and(|until| *until > now)
-            || self
-                .route_ux
-                .dismissed_until
-                .get(&task.id)
-                .is_some_and(|until| *until > now)
-        {
-            return;
+        if let Some((index, route, routes)) = selected {
+            self.spawn_suggestion(index, route, routes, None);
         }
-        let routes = self
-            .engine
-            .current_network()
-            .routes
-            .into_iter()
-            .filter(|candidate| {
-                candidate.id != route
-                    && self
-                        .route_ux
-                        .cooldowns
-                        .get(&candidate.id)
-                        .is_none_or(|until| *until <= now)
-            })
-            .collect();
-        self.spawn_suggestion(index, route, routes, None);
     }
 
     fn spawn_suggestion(
@@ -432,8 +430,9 @@ impl Actor {
                 .engine
                 .current_network()
                 .routes
-                .into_iter()
+                .iter()
                 .find(|route| route.id == suggestion.route_id)
+                .cloned()
                 .filter(|route| {
                     self.route_ux
                         .cooldowns
@@ -464,7 +463,7 @@ impl Actor {
         {
             return Err(stale_suggestion());
         }
-        self.cancel_suggestion("已选择继续当前线路");
+        self.cancel_suggestion_for(id, "已选择继续当前线路");
         self.route_ux.dismissed_until.insert(
             id.into(),
             Instant::now() + self.route_ux.policy.dismiss_interval,
@@ -508,6 +507,7 @@ impl Actor {
                 .slow_context_for(&job.task_id)
                 .ok_or_else(stale_suggestion)?;
             let task = &self.records[index].task;
+            self.validate_route(Some(&best.route.id))?;
             if task.id != job.task_id
                 || current != job.current_route
                 || self
@@ -588,4 +588,52 @@ fn stale_suggestion() -> DownloadError {
         ErrorKind::InvalidInput,
         "线路或下载进度已变化，当前换线收益不足；已保留原线路下载",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn suggested_task_does_not_block_or_cancel_other_probes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut actor = super::super::diagnostic_tests::actor(&root.path().join("tasks.sqlite3"));
+        let now = Instant::now();
+        let window = actor.route_ux.policy.slow_window;
+        for name in ["a", "b"] {
+            actor
+                .create(
+                    format!("https://github.com/test/repo/releases/download/v1/{name}.bin"),
+                    root.path().into(),
+                    CreateOptions::default(),
+                )
+                .unwrap();
+            assert!(actor.start_next().unwrap());
+        }
+        for record in &mut actor.records {
+            let active = actor.actives.get_mut(&record.task.id).unwrap();
+            active.worker.abort();
+            active.ux.samples = SpeedWindow::new(now - window, 0, window);
+            active.ux.samples.record(now, 30000);
+            active.ux.selected = Some(("github".into(), 1000000.0));
+            record.task.status = TaskStatus::Downloading;
+            record.task.total = Some(10000000);
+            record.task.downloaded = 30000;
+        }
+        let ids: Vec<_> = actor.actives.keys().cloned().collect();
+        let first = actor.index(&ids[0]).unwrap();
+        actor.records[first].task.details.route_suggestion = Some(RouteSuggestion {
+            id: "one".into(),
+            route_id: "other".into(),
+            route_name: "other".into(),
+            current_seconds: 1000,
+            suggested_seconds: 100,
+            restart_bytes: 30000,
+        });
+        actor.maybe_suggest();
+        assert_eq!(actor.route_ux.job.as_ref().unwrap().task_id, ids[1]);
+        actor.dismiss_suggestion(&ids[0], "one").unwrap();
+        assert_eq!(actor.route_ux.job.as_ref().unwrap().task_id, ids[1]);
+        actor.cancel_suggestion("测试结束");
+    }
 }

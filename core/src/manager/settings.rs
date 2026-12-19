@@ -206,7 +206,7 @@ impl Actor {
                 "自动下载附件模式无效",
             ));
         }
-        if settings.watch_asset_pattern.len() > 200 {
+        if settings.watch_asset_pattern.chars().count() > 200 {
             return Err(DownloadError::new(
                 ErrorKind::InvalidInput,
                 "附件匹配规则过长，请控制在 200 个字符内",
@@ -214,17 +214,52 @@ impl Actor {
         }
         let network_changed = settings.network != self.settings.network;
         let interval_changed = settings.watch_interval_ms != self.settings.watch_interval_ms;
-        if network_changed && self.engine.live_network.is_some() {
-            let next_network = crate::network::Network::production_with_token(
-                &settings.network,
-                self.github_token.clone(),
-            )?;
-            let diagnostics = self.diagnostics_for_routes(&next_network.routes);
-            self.store.save_network_settings(&settings, &diagnostics)?;
-            self.engine.replace_network(next_network);
+        let mut favorites = interval_changed.then(|| self.favorites.clone());
+        if let Some(favorites) = &mut favorites {
+            let now = now_ms();
+            for favorite in favorites.iter_mut().filter(|f| f.error.is_none()) {
+                favorite.next_check = Some(now.saturating_add(settings.watch_interval_ms));
+            }
+        }
+        let network = (network_changed && self.engine.live_network.is_some())
+            .then(|| {
+                crate::network::Network::production_with_token(
+                    &settings.network,
+                    self.github_token.clone(),
+                )
+            })
+            .transpose()?;
+        let diagnostics = network
+            .as_ref()
+            .map(|next| self.diagnostics_for_routes(&next.routes));
+        self.store.save_settings(
+            &settings,
+            diagnostics.as_deref(),
+            favorites.as_deref().unwrap_or_default(),
+        )?;
+        if let Some(favorites) = favorites {
+            self.favorites = favorites;
+        }
+        if let Some(network) = network {
+            self.engine.replace_network(network);
+        }
+        if let Some(diagnostics) = diagnostics {
             self.diagnostics = diagnostics;
-        } else {
-            self.store.set_json("preferences", &settings)?;
+        }
+        if network_changed {
+            self.diagnostic_generation = self.diagnostic_generation.wrapping_add(1);
+            if let Some(run) = self.diagnostic.take() {
+                run.worker.abort();
+                let _ = run.reply.send(Err(DownloadError::cancelled()));
+            }
+            self.diagnostic_context = None;
+            self.api_status = ApiStatus::default();
+            self.cancel_suggestion("网络设置已变更，请重新检测线路");
+            self.route_ux.cooldowns.clear();
+            self.route_ux.next_probe.clear();
+            for record in &mut self.records {
+                record.task.details.route_suggestion = None;
+            }
         }
         self.engine.limiter.set(settings.limit_kib);
         self.engine.connections.set(settings.connections);
@@ -232,17 +267,6 @@ impl Actor {
             self.cancel_suggestion("下载限速已启用，本次换线未执行");
             for record in &mut self.records {
                 record.task.details.route_suggestion = None;
-            }
-        }
-        if interval_changed {
-            let now = now_ms();
-            for favorite in &mut self.favorites {
-                if favorite.error.is_none() {
-                    favorite.next_check = Some(now.saturating_add(settings.watch_interval_ms));
-                    if let Err(error) = self.store.save_favorite(favorite) {
-                        crate::logging::warn(&format!("收藏检查计划更新失败：{error}"));
-                    }
-                }
             }
         }
         self.settings = settings;
@@ -255,6 +279,30 @@ impl Actor {
 mod tests {
     use super::*;
 
+    #[test]
+    fn interval_and_favorites_roll_back_together() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tasks.sqlite3");
+        let mut actor = super::super::diagnostic_tests::actor(&path);
+        for repo in ["a", "b"] {
+            actor
+                .add_favorite(format!("https://github.com/test/{repo}"))
+                .unwrap();
+        }
+        rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TRIGGER block_plan BEFORE UPDATE ON favorites WHEN NEW.repository='test/b' BEGIN SELECT RAISE(ABORT,'plan failure'); END;").unwrap();
+        let mut settings = actor.settings.clone();
+        settings.watch_interval_ms = 900_000;
+        assert!(actor.update_settings(settings).is_err());
+        assert_eq!(
+            actor.store.settings().unwrap().watch_interval_ms,
+            Settings::DEFAULT_WATCH_INTERVAL_MS
+        );
+        assert!(actor
+            .favorites
+            .iter()
+            .chain(&actor.store.favorites().unwrap())
+            .all(|f| f.next_check.is_none()));
+    }
     #[test]
     fn diagnostics_write_failure_rolls_back_preferences_and_keeps_live_network() {
         let root = tempfile::tempdir().unwrap();
@@ -283,7 +331,12 @@ mod tests {
         database
             .execute_batch("DROP TRIGGER block_diagnostics")
             .unwrap();
+        actor
+            .route_ux
+            .record_cooldown("old".into(), Instant::now() + Duration::from_secs(60));
+        let generation = actor.diagnostic_generation;
         actor.update_settings(settings.clone()).unwrap();
+        assert!(actor.diagnostic_generation > generation && actor.route_ux.cooldowns.is_empty());
         assert_eq!(actor.store.settings().unwrap().network, settings.network);
         assert_eq!(actor.settings.network, settings.network);
         assert_eq!(actor.engine.current_network().routes.len(), 4);

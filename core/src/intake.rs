@@ -57,9 +57,8 @@ pub async fn preview(
     directory: &Path,
 ) -> Result<BatchPreview> {
     validate_count(&urls)?;
-    let directory = preflight::check_async(directory.to_owned(), None, 0)
-        .await?
-        .directory;
+    let mut preflight = preflight::check_async(directory.to_owned(), None, 0).await?;
+    let directory = preflight.directory.clone();
     let snapshot = manager.snapshot().await?;
     let hints: HashMap<String, u64> = hints
         .iter()
@@ -98,7 +97,14 @@ pub async fn preview(
             Ok((url, asset, direct_filename)) => {
                 item.filename = match direct_filename {
                     Some(filename) => Some(filename),
-                    None => Some(parse_release_url(&url)?.filename),
+                    None => match parse_release_url(&url) {
+                        Ok(source) => Some(source.filename),
+                        Err(error) => {
+                            item.message = Some(error.message);
+                            items.push(item);
+                            continue;
+                        }
+                    },
                 };
                 item.size = asset.map(|a| a.size).or_else(|| hints.get(&url).copied());
                 let existing = snapshot.tasks.iter().find(|t| {
@@ -108,7 +114,14 @@ pub async fn preview(
                 });
                 if !seen.insert(url.clone()) || existing.is_some() {
                     item.status = "duplicate".into();
-                    item.message = Some("重复附件；已有未完成任务请继续或重试".into());
+                    item.message = Some(
+                        if existing.is_some() {
+                            "重复附件；已有未完成任务请继续或重试"
+                        } else {
+                            "本批次中已有相同附件"
+                        }
+                        .into(),
+                    );
                     item.task_id = existing.map(|t| t.id.clone());
                 } else {
                     item.status = "valid".into();
@@ -145,28 +158,37 @@ pub async fn preview(
             crate::catalog::AssetSize::Unknown => {}
         }
     }
+    let missing: HashSet<_> = items
+        .iter()
+        .filter(|i| i.status == "invalid")
+        .filter_map(|i| i.url.clone())
+        .collect();
+    for item in &mut items {
+        if item.status == "duplicate"
+            && item.task_id.is_none()
+            && item.url.as_ref().is_some_and(|url| missing.contains(url))
+        {
+            item.status = "invalid".into();
+            item.message = Some("GitHub 上找不到这个附件，请检查链接是否正确".into());
+        }
+    }
+    let mut largest = 0;
     let mut known_size = 0_u64;
     let mut unknown_count = 0;
     for item in items.iter().filter(|item| item.status == "valid") {
         match item.size {
-            Some(size) => known_size = known_size.saturating_add(size),
+            Some(size) => {
+                largest = largest.max(size);
+                known_size = known_size.saturating_add(size);
+            }
             None => unknown_count += 1,
         }
     }
-    let mut preflight = preflight::check_async(
-        directory.clone(),
-        if unknown_count == 0 {
-            Some(known_size)
-        } else {
-            None
-        },
-        0,
-    )
-    .await?;
-    if unknown_count > 0 {
-        preflight.required = Some(known_size.saturating_mul(2));
-        preflight::ensure_space(preflight.available, preflight.required)?;
+    if unknown_count == 0 {
+        preflight.warning = None;
     }
+    preflight.required = Some(known_size.saturating_add(largest));
+    preflight::ensure_space(preflight.available, preflight.required)?;
     Ok(BatchPreview {
         items,
         known_size,

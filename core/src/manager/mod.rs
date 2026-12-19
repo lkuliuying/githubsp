@@ -12,7 +12,10 @@ use crate::{
 };
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{mpsc, oneshot};
@@ -30,6 +33,8 @@ const DEFAULT_DIAGNOSTIC_URL: &str = "https://github.com/lkuliuying/githubsp/rel
 
 #[derive(Clone)]
 pub struct Manager {
+    history_revision: Arc<AtomicU64>,
+    connections: Arc<crate::engine::Connections>,
     sender: mpsc::Sender<Request>,
     token: CancellationToken,
     readers: Arc<reads::Readers>,
@@ -93,7 +98,7 @@ mod diagnostic_tests {
             records: Vec::new(),
             total_tasks: 0,
             completed_tasks: 0,
-            history_revision: 0,
+            history_revision: Arc::default(),
             window_dirty: false,
             last_directory: None,
             engine: Engine::production().unwrap(),
@@ -307,6 +312,7 @@ pub enum Action {
 
 enum Operation {
     Snapshot,
+    LiveTask(String, bool, oneshot::Sender<Option<Task>>),
     CreateWith(String, PathBuf, CreateOptions),
     Route(String, Option<String>, bool),
     ApplySuggestion(String, String),
@@ -363,8 +369,11 @@ impl Manager {
         let (total_tasks, completed_tasks) = store.counts()?;
         let last_directory = store.last_directory()?;
         let settings = store.settings()?;
-        if let Some(ledger) = store.get_json::<crate::update_center::Ledger>("update_ledger")? {
+        if let Some(mut ledger) = store.get_json::<crate::update_center::Ledger>("update_ledger")? {
             ledger.validate()?;
+            if ledger.prune() {
+                store.set_json("update_ledger", &ledger)?;
+            }
         } else {
             store.set_json("update_ledger", &crate::update_center::Ledger::default())?;
         }
@@ -394,12 +403,12 @@ impl Manager {
         }
         engine.limiter.set(settings.limit_kib);
         engine.connections.set(settings.connections);
-        let current_routes = engine.current_network().routes;
-        let initial_token = engine.current_network().github_token;
+        let current_routes = &engine.current_network().routes;
+        let initial_token = engine.current_network().github_token.clone();
         let mut diagnostics: Vec<RouteReport> = store.get_json("diagnostics")?.unwrap_or_default();
         // 删除的镜像不再出现在线路列表里。
         diagnostics.retain(|report| current_routes.iter().any(|route| route.id == report.id));
-        for route in &current_routes {
+        for route in current_routes {
             if !diagnostics.iter().any(|r| r.id == route.id) {
                 diagnostics.push(RouteReport {
                     id: route.id.clone(),
@@ -416,13 +425,15 @@ impl Manager {
         let (progress_tx, progress_rx) = mpsc::channel(64);
         let (finished_tx, finished_rx) = mpsc::unbounded_channel();
         let readers = reads::Readers::new(path);
+        let connections = engine.connections.clone();
+        let history_revision = Arc::default();
         let actor = Actor {
             readers: readers.clone(),
             store,
             records,
             total_tasks,
             completed_tasks,
-            history_revision: 0,
+            history_revision: Arc::clone(&history_revision),
             window_dirty: false,
             last_directory,
             engine,
@@ -454,6 +465,8 @@ impl Manager {
         };
         tokio::spawn(actor.run());
         Ok(Self {
+            connections,
+            history_revision,
             sender,
             token,
             readers,
@@ -500,9 +513,20 @@ impl Manager {
         // 先让写入方停止调度并保存进度，不能让慢读取推迟退出请求。
         self.request(Operation::Shutdown).await
     }
+    async fn live_task(&self, key: &str, agent: bool) -> Result<Option<Task>> {
+        let (tx, rx) = oneshot::channel();
+        let (reply, _) = oneshot::channel();
+        self.sender
+            .send(Request {
+                operation: Operation::LiveTask(key.into(), agent, tx),
+                reply,
+            })
+            .await
+            .map_err(|_| DownloadError::cancelled())?;
+        rx.await.map_err(|_| DownloadError::cancelled())
+    }
     pub async fn task(&self, id: String) -> Result<Task> {
-        let snapshot = self.snapshot().await?;
-        if let Some(task) = snapshot.tasks.into_iter().find(|task| task.id == id) {
+        if let Some(task) = self.live_task(&id, false).await? {
             return Ok(task);
         }
         self.readers
@@ -515,6 +539,9 @@ impl Manager {
             .await
     }
     pub async fn agent_task(&self, key: String) -> Result<Task> {
+        if let Some(task) = self.live_task(&key, true).await? {
+            return Ok(task);
+        }
         self.readers
             .run(move |store, _| {
                 store
@@ -552,7 +579,8 @@ impl Manager {
         options: crate::history::HistoryOptions,
     ) -> Result<crate::history::HistoryPage> {
         crate::history::normalize_query(&query, page)?;
-        let revision = self.snapshot().await?.history_revision;
+        Store::validate_page_size(status, page_size, options.by_completion)?;
+        let revision = self.history_revision.load(Ordering::Acquire);
         self.readers
             .run(move |store, _| {
                 store.query_history_with_options(&query, status, page, page_size, revision, options)
@@ -561,7 +589,7 @@ impl Manager {
     }
     pub async fn export_backup(&self, target: PathBuf) -> Result<()> {
         self.readers
-            .run(move |store, closing| {
+            .backup(move |store, closing| {
                 store.export_backup(&target, &|| {
                     closing.load(std::sync::atomic::Ordering::Acquire)
                 })
@@ -579,7 +607,11 @@ impl Manager {
         options: CreateOptions,
     ) -> Result<Snapshot> {
         parse_release_url(&url)?;
-        let directory = crate::preflight::check_async(directory, options.size, 0)
+        let single = self.connections.get() == 1
+            || options
+                .size
+                .is_some_and(|size| size < 2 * crate::engine::MIN_SEGMENT);
+        let directory = crate::preflight::check_parts_async(directory, options.size, 0, single)
             .await?
             .directory;
         self.request(Operation::CreateWith(url, directory, options))
@@ -703,12 +735,24 @@ impl Manager {
         query: String,
         page: u32,
     ) -> Result<crate::software::SoftwarePage> {
-        let favorites = self.snapshot().await?.favorites;
-        Ok(crate::software::page(
-            self.history(query, Some(TaskStatus::Completed), page)
-                .await?,
-            &favorites,
-        ))
+        crate::history::normalize_query(&query, page)?;
+        let revision = self.history_revision.load(Ordering::Acquire);
+        self.readers
+            .run(move |store, _| {
+                let history = store.query_history_with_options(
+                    &query,
+                    Some(TaskStatus::Completed),
+                    page,
+                    crate::history::PAGE_SIZE,
+                    revision,
+                    crate::history::HistoryOptions {
+                        skip_file_checks: true,
+                        ..Default::default()
+                    },
+                )?;
+                Ok(crate::software::page(history, &store.favorites()?))
+            })
+            .await
     }
     /// 按项目汇总本地已下载文件；文件状态只检查每个项目最近一次下载的文件。
     pub async fn software_projects(&self) -> Result<Vec<crate::software::LocalSoftware>> {
@@ -863,7 +907,7 @@ struct Actor {
     records: Vec<StoredTask>,
     total_tasks: usize,
     completed_tasks: usize,
-    history_revision: u64,
+    history_revision: Arc<AtomicU64>,
     window_dirty: bool,
     last_directory: Option<String>,
     engine: Engine,
@@ -1029,7 +1073,21 @@ impl Actor {
         }
     }
 
+    fn has_queued(&self) -> bool {
+        self.records
+            .iter()
+            .any(|r| r.task.status == TaskStatus::Queued)
+    }
+    fn project_task(&self, record: &StoredTask, has_queued: bool) -> Task {
+        let mut task = record.task.clone();
+        if let Some(active) = self.actives.get(&task.id) {
+            task.details.elapsed_ms = active.elapsed.value_at(Instant::now());
+        }
+        self.project_route_state(&mut task, has_queued);
+        task
+    }
     fn snapshot(&self) -> Snapshot {
+        let has_queued = self.has_queued();
         let mut terminal: Vec<_> = self
             .records
             .iter()
@@ -1049,18 +1107,11 @@ impl Actor {
                 .filter(|record| {
                     !record.task.status.terminal() || visible.contains(record.task.id.as_str())
                 })
-                .map(|record| {
-                    let mut task = record.task.clone();
-                    if let Some(active) = self.actives.get(&task.id) {
-                        task.details.elapsed_ms = active.elapsed.value_at(Instant::now());
-                    }
-                    self.project_route_state(&mut task);
-                    task
-                })
+                .map(|record| self.project_task(record, has_queued))
                 .collect(),
             total_tasks: self.total_tasks,
             completed_tasks: self.completed_tasks,
-            history_revision: self.history_revision,
+            history_revision: self.history_revision.load(Ordering::Acquire),
             last_directory: self.last_directory.clone(),
             error: self.error.clone(),
             revision: self.revision,
@@ -1089,11 +1140,17 @@ impl Actor {
         if self.records[index].task.status != record.task.status {
             self.queue_revision += 1;
         }
-        record.task.revision += 1;
-        self.store.save(&record)?;
+        record.task.revision = self.records[index].task.revision + 1;
+        if self.records[index].task.status == TaskStatus::Completed
+            && record.task.status == TaskStatus::Completed
+        {
+            self.store.save_records(std::slice::from_ref(&record))?;
+        } else {
+            self.store.save(&record)?;
+        }
         let old = &self.records[index].task;
         if crate::history::changed(old, &record.task) {
-            self.history_revision += 1;
+            self.history_revision.fetch_add(1, Ordering::Release);
         }
         if old.status != record.task.status {
             if old.status == TaskStatus::Completed {
@@ -1162,7 +1219,7 @@ impl Actor {
     }
 
     fn clear_completed(&mut self, revision: u64) -> Result<()> {
-        if revision != self.history_revision {
+        if revision != self.history_revision.load(Ordering::Acquire) {
             return Err(DownloadError::new(
                 ErrorKind::InvalidInput,
                 "历史记录已变化，请重新确认清理数量",
@@ -1173,14 +1230,16 @@ impl Actor {
             .retain(|r| r.task.status != TaskStatus::Completed);
         self.total_tasks -= removed;
         self.completed_tasks = 0;
-        self.history_revision += 1;
+        self.history_revision.fetch_add(1, Ordering::Release);
         self.queue_revision += 1;
-        self.window_dirty = true;
-        self.publish();
-        Ok(())
+        self.refresh_window()
     }
 
     fn fail_storage(&mut self, error: &DownloadError) {
+        if error.kind != ErrorKind::Storage {
+            crate::logging::warn(&error.to_string());
+            return;
+        }
         self.error
             .get_or_insert_with(|| format!("任务状态无法可靠保存，已停止调度：{error}"));
         self.cancel_suggestion("任务状态无法可靠保存");
@@ -1213,6 +1272,17 @@ impl Actor {
     }
 
     fn handle(&mut self, request: Request) {
+        if let Operation::LiveTask(key, agent, reply) = request.operation {
+            let task = self.records.iter().find(|r| {
+                if agent {
+                    r.task.details.agent_request_key.as_deref() == Some(key.as_str())
+                } else {
+                    r.task.id == key
+                }
+            });
+            let _ = reply.send(task.map(|r| self.project_task(r, self.has_queued())));
+            return;
+        }
         if matches!(request.operation, Operation::Snapshot) {
             let _ = request.reply.send(Ok(self.snapshot()));
             return;
@@ -1263,17 +1333,16 @@ impl Actor {
             }
             Operation::AddFavorite(repository) => self.add_favorite(repository),
             Operation::RemoveFavorite(repository) => {
-                self.store.remove_favorite(&repository).map(|()| {
-                    self.favorites
-                        .retain(|f| !f.repository.eq_ignore_ascii_case(&repository));
-                    self.watch_state
-                        .repositories
-                        .remove(&repository.to_ascii_lowercase());
-                    if let Err(error) = self.store.set_json("watch_state", &self.watch_state) {
-                        crate::logging::warn(&format!("关注状态保存失败：{error}"));
-                    }
-                    self.publish();
-                })
+                let mut state = self.watch_state.clone();
+                state.repositories.remove(&repository.to_ascii_lowercase());
+                self.store
+                    .save_center(None, Some(&repository), &state, None)
+                    .map(|()| {
+                        self.favorites
+                            .retain(|f| !f.repository.eq_ignore_ascii_case(&repository));
+                        self.watch_state = state;
+                        self.publish();
+                    })
             }
             Operation::UpdateFavorite(favorite, notify) => self.update_favorite(favorite, notify),
             Operation::WatchUpdate(favorite, entry, notify, release) => {
@@ -1423,7 +1492,7 @@ impl Actor {
         self.last_directory = Some(record.task.directory.to_string_lossy().into_owned());
         self.records.push(record);
         self.total_tasks += 1;
-        self.history_revision += 1;
+        self.history_revision.fetch_add(1, Ordering::Release);
         self.queue_revision += 1;
         self.publish();
         Ok(())

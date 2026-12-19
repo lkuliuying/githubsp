@@ -36,26 +36,38 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let locations = startup.locations.clone();
     let result = run_with_startup(startup);
     if let (Err(error), Some(locations)) = (&result, locations) {
-        if let Some(pending) = locations
-            .load()?
-            .pending
-            .filter(|p| p.phase == githubsp_lib::relocation::Phase::Switched)
-        {
-            let _target = if pending.target.exists() {
-                Some(platform::DirectoryLock::acquire(&pending.target)?)
-            } else {
-                None
-            };
-            let _source = platform::DirectoryLock::acquire(&pending.source)?;
-            if !locations.load()?.pending.as_ref().is_some_and(|current| {
-                current.phase == pending.phase
-                    && current.source == pending.source
-                    && current.target == pending.target
-            }) {
-                return Err("迁移记录在取得目录锁前发生变化，未回退数据位置。".into());
+        let rollback = (|| -> Result<bool, Box<dyn std::error::Error>> {
+            if let Some(pending) = locations
+                .load()?
+                .pending
+                .filter(|p| p.phase == githubsp_lib::relocation::Phase::Switched)
+            {
+                let _target = if pending.target.exists() {
+                    Some(platform::DirectoryLock::acquire(&pending.target)?)
+                } else {
+                    None
+                };
+                let _source = platform::DirectoryLock::acquire(&pending.source)?;
+                if !locations.load()?.pending.as_ref().is_some_and(|current| {
+                    current.phase == pending.phase
+                        && current.source == pending.source
+                        && current.target == pending.target
+                }) {
+                    return Err("迁移记录在取得目录锁前发生变化，未回退数据位置。".into());
+                }
+                locations.rollback(&format!("新界面启动失败：{error}"))?;
+                return Ok(true);
             }
-            locations.rollback(&format!("新界面启动失败：{error}"))?;
-            return Err(format!("{error}\n已恢复原数据位置，请重新启动。目标副本仍保留。").into());
+            Ok(false)
+        })();
+        match rollback {
+            Ok(true) => {
+                return Err(
+                    format!("{error}\n已恢复原数据位置，请重新启动。目标副本仍保留。").into(),
+                )
+            }
+            Err(cause) => return Err(format!("{error}\n回退数据位置失败：{cause}").into()),
+            Ok(false) => {}
         }
     }
     result
@@ -114,7 +126,6 @@ fn run_with_startup(startup: platform::Startup) -> Result<(), Box<dyn std::error
             locations.rollback("上次迁移在切换前中断")?;
         }
     }
-    log::init(&directory);
     let service = tauri::async_runtime::block_on(Service::start(directory, locations.clone()))?;
     let api = service.clone();
     let app = tauri::Builder::default()
@@ -128,16 +139,35 @@ fn run_with_startup(startup: platform::Startup) -> Result<(), Box<dyn std::error
             // 窗口和服务就绪后才把迁移标记为已投入使用。
             if let Some(locations) = &locations {
                 locations.mark_started()?;
-                if let Some(pending) = locations.load()?.pending {
-                    let _source = if pending.source.exists() {
-                        Some(platform::DirectoryLock::acquire(&pending.source)?)
-                    } else {
-                        None
+                let locations = locations.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let pending = match locations.load() {
+                        Ok(state) => state.pending,
+                        Err(error) => {
+                            log::write("warn", &format!("迁移记录读取失败，下次启动重试：{error}"));
+                            return;
+                        }
                     };
-                    if let Err(error) = locations.finish() {
-                        log::write("error", &format!("数据迁移收尾失败：{error}"));
+                    if let Some(pending) = pending {
+                        let _source = if pending.source.exists() {
+                            match platform::DirectoryLock::acquire(&pending.source) {
+                                Ok(lock) => Some(lock),
+                                Err(error) => {
+                                    log::write(
+                                        "warn",
+                                        &format!("原目录暂不可用，下次启动重试清理：{error}"),
+                                    );
+                                    return;
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        if let Err(error) = locations.finish() {
+                            log::write("error", &format!("数据迁移收尾失败：{error}"));
+                        }
                     }
-                }
+                });
             }
             let start = api.clone();
             tauri::async_runtime::spawn(async move {
