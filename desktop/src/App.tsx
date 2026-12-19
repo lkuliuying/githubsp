@@ -25,6 +25,7 @@ import {
 } from "./lib/api";
 import { Navigation } from "./components/Navigation";
 import { ClipboardPrompt } from "./components/ClipboardPrompt";
+import { DropOverlay } from "./components/DropOverlay";
 import { TooltipHost } from "./components/Tooltip";
 import { setThemeMode, useAppearance } from "./lib/appearance";
 import { PageHost } from "./components/PageHost";
@@ -273,6 +274,7 @@ function Shell({ reduced }: { reduced: boolean }) {
           <PageHost view={view} pages={pages} />
         )}
       </main>
+      <DropOverlay />
       <TooltipHost />
       <AnimatePresence>
         {message && (

@@ -123,17 +123,21 @@
 ::view-transition-new(root) {
   z-index: 1;
 }
-.sidebar-activity .live-dot {
-  animation: activity-pulse 2.4s ease-in-out infinite;
+.live-dot[data-active] {
+  background: var(--progress);
+}
+.live-dot[data-active]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: inherit;
+  animation: activity-pulse 2.2s ease-out infinite;
+  pointer-events: none;
 }
 @keyframes activity-pulse {
-  50% { opacity: 0.65; box-shadow: 0 0 0 3px var(--accent-soft); }
-}
-.reduce-motion .sidebar-activity .live-dot {
-  animation: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .sidebar-activity .live-dot { animation: none; }
+  from { opacity: .42; scale: 1; }
+  78%, to { opacity: 0; scale: 3.2; }
 }
 :root {
   --dur-fast: 120ms;

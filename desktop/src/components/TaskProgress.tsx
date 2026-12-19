@@ -6,7 +6,7 @@ import { bytes, progress, running, type Task, type TaskStatus } from "@/lib/mode
 // 这些状态下进度数字不动，但程序在忙（检测线路、等网络、重试、校验），叠一层滑动光带表示「在处理」。
 const busyStatuses: TaskStatus[] = ["probing", "waiting_network", "retrying", "verifying"];
 export function TaskProgress({ task }: { task: Task }) {
-  const pct = progress(task);
+  const pct = task.status === "completed" ? 100 : progress(task);
   const label = pct === null ? "大小未知" : `${pct.toFixed(1)}%`;
   return (
     <div className={`task-progress tone-${task.status}`}>
@@ -20,8 +20,9 @@ export function TaskProgress({ task }: { task: Task }) {
         aria-valuetext={
           pct === null ? `已下载 ${bytes(task.downloaded)}，总大小未知` : label
         }
-        data-indeterminate={(pct === null && running(task.status)) || undefined}
-        data-busy={(pct !== null && busyStatuses.includes(task.status)) || undefined}
+        data-indeterminate={(pct === null && running(task.status) && !busyStatuses.includes(task.status)) || undefined}
+        data-busy={busyStatuses.includes(task.status) || undefined}
+        data-flow={(task.status === "downloading" && !!pct) || undefined}
       >
         <span
           style={
@@ -31,7 +32,7 @@ export function TaskProgress({ task }: { task: Task }) {
       </div>
       <div className="progress-caption">
         <span>
-          {pct === null
+          {pct === null || !task.total
             ? `已下载 ${bytes(task.downloaded)}`
             : `${bytes(task.downloaded)} / ${bytes(task.total)}`}
         </span>

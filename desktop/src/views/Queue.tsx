@@ -1,7 +1,13 @@
 import { PageHeader, usePageActive } from "@/components/PageActivity";
-import { memo, useEffect, useMemo, useRef, useState, type Ref } from "react";
+import { AnimatePresence, motion, useIsPresent } from "motion/react";
+import { EASE_TIGHT, useMotionDisabled, useOverlayMotion, POPOVER_VARIANTS } from "@/lib/motion";
+import { useFlipList } from "@/lib/useFlipList";
+import { memo, useLayoutEffect, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import {
   ArrowDownToLine,
+  GitBranch,
+  MousePointer2,
+  Package,
   ArrowDown,
   ArrowUp,
   Copy,
@@ -39,9 +45,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Menu } from "@/components/Menu";
 import { Pager, clampPage, usePageSize } from "@/components/Pager";
-import { detectSource } from "@/lib/source";
-import { pasteSource } from "@/lib/pasteSource";
-import { openRepository } from "@/lib/navigation";
+import { mixedAddresses, pasteSource, recognizeSource } from "@/lib/pasteSource";
+import type { LinkSuggestion } from "@/lib/clipboard";
+import { quickDownload } from "@/lib/actions";
 import { Empty, ErrorBox, useConfirm, useJob } from "@/components/common";
 import { TaskProgress } from "@/components/TaskProgress";
 import { CopyButton } from "@/components/CopyButton";
@@ -70,6 +76,16 @@ const verificationLabels: Record<string, string> = {
 };
 /** 失败原因优先显示分类后的说明，其次是原始错误。 */
 const failureText = (task: Task) => task.failure?.message || task.error || "";
+
+function CompletionCheck() {
+  const reduced = useMotionDisabled();
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <motion.path d="M4 12l5 5L20 6" initial={reduced ? false : { pathLength: 0 }}
+        animate={{ pathLength: 1 }} transition={{ duration: 0.24, ease: EASE_TIGHT }} />
+    </svg>
+  );
+}
 
 export const Queue = memo(function Queue() {
   const visible = usePageActive();
@@ -181,31 +197,53 @@ export const Queue = memo(function Queue() {
     }),
     [unfinished.length, tasks, snapshot?.completedTasks],
   );
-  const visibleTasks = useMemo(
-    () =>
-      filter === "done"
-        ? []
-        : tasks.filter(
-            (task) =>
-              matches[filter](task) &&
-              `${task.filename} ${task.repository ?? ""} ${task.tag ?? ""}`
-                .toLowerCase()
-                .includes(query.toLowerCase()),
-          ),
+  const reduced = useMotionDisabled();
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  useEffect(() => () => {
+    timers.current.forEach(clearTimeout);
+    timers.current.clear();
+  }, []);
+  // 在原位置短暂保留刚完成的任务，历史记录不会进入上一帧的未完成列表。
+  const [recent, setRecent] = useState<string[]>([]);
+  const filtered = useMemo(
+    () => filter === "done" ? [] : tasks.filter(task =>
+      matches[filter](task) &&
+      `${task.filename} ${task.repository ?? ""} ${task.tag ?? ""}`
+        .toLowerCase().includes(query.toLowerCase()),
+    ),
     [tasks, filter, query],
   );
+  const visibleTasks = useMemo(() => {
+    if (!recent.length || reduced || !visible || filter === "done") return filtered;
+    const completed = new Map(tasks.filter(t => t.status === "completed").map(t => [t.id, t]));
+    const rows = [...filtered];
+    recent.forEach((id, index) => {
+      const task = completed.get(id);
+      if (task) rows.splice(index, 0, task);
+    });
+    return rows;
+  }, [tasks, filtered, recent, visible, reduced, filter]);
+  const rowIds = visibleTasks.map(task => task.id).join("\0");
+  useLayoutEffect(() => {
+    setRecent(visible && !reduced && rowIds ? rowIds.split("\0") : []);
+  }, [visible, reduced, rowIds, filter, query]);
+  const finishing = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    const changed = visibleTasks.filter(t => t.status === "completed" && !finishing.current.has(t.id));
+    if (!changed.length) return;
+    const ids = new Set(changed.map(t => t.id));
+    ids.forEach(id => finishing.current.add(id));
+    const timer = setTimeout(() => {
+      timers.current.delete(timer);
+      ids.forEach(id => finishing.current.delete(id));
+      setRecent(old => old.filter(id => !ids.has(id)));
+    }, 1400);
+    timers.current.add(timer);
+  }, [visibleTasks]);
   const doneTasks = filter === "done" ? (history?.items ?? []) : [];
   // 记住已经出现过的任务；之后新加入的任务短暂高亮。首次加载时不高亮。
   const known = useRef<Set<string> | null>(null);
-  const freshTimers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const [fresh, setFresh] = useState<Set<string>>(() => new Set());
-  useEffect(
-    () => () => {
-      freshTimers.current.forEach((timer) => clearTimeout(timer));
-      freshTimers.current.clear();
-    },
-    [],
-  );
   useEffect(() => {
     if (!snapshot) return;
     const ids = snapshot.tasks.map((task) => task.id);
@@ -218,14 +256,14 @@ export const Queue = memo(function Queue() {
     if (!added.length) return;
     setFresh((old) => new Set([...old, ...added]));
     const timer = setTimeout(() => {
-      freshTimers.current.delete(timer);
+      timers.current.delete(timer);
       setFresh((old) => {
         const next = new Set(old);
         added.forEach((id) => next.delete(id));
         return next;
       });
     }, 1700);
-    freshTimers.current.add(timer);
+    timers.current.add(timer);
   }, [snapshot?.tasks]);
   // 未完成列表在前端分页；已完成列表由后端按页返回。
   const listPage = clampPage(page, visibleTasks.length, pageSize);
@@ -265,6 +303,11 @@ export const Queue = memo(function Queue() {
     onStep: (id, direction) =>
       run(() => request("reorder", { id, direction })),
   });
+  const listRef = useFlipList(
+    filter === "done" ? doneTasks.map(item => item.task.id) : pagedTasks.map(task => task.id),
+    filter,
+    !!drag.dragging || !visible,
+  );
   const selected =
     visibleTasks.find((task) => task.id === selection) ??
     doneTasks.find((item) => item.task.id === selection)?.task;
@@ -284,6 +327,7 @@ export const Queue = memo(function Queue() {
     select(null);
   };
   const changeFilter = (next: Filter) => {
+    if (next !== filter) setRecent([]);
     setFilter(next);
     setPage(1);
     select(null);
@@ -369,6 +413,7 @@ export const Queue = memo(function Queue() {
     ["failed", "失败"],
     ["done", "已完成"],
   ];
+  const welcome = filter === "unfinished" && !query && !tasks.length && !snapshot?.totalTasks;
   return (
     <section
       ref={pageRef}
@@ -389,7 +434,7 @@ export const Queue = memo(function Queue() {
         <div className="header-actions">
           <div className="header-stats" aria-label="下载概况">
             <span>
-              <i className="live-dot" />
+              <i className="live-dot" data-active={tasks.some(activeTask) || undefined} />
               <strong>
                 <RollingNumber value={tasks.filter(activeTask).length} />
               </strong>
@@ -420,7 +465,7 @@ export const Queue = memo(function Queue() {
         <QuickDownload />
       </div>
       <div className={`workbench ${selected && !wide ? "has-inspector" : ""}`}>
-        <div className="task-list-pane">
+        <div className="task-list-pane" data-welcome={welcome || undefined}>
           <div className="list-toolbar">
             <div
               className="tabs"
@@ -542,6 +587,7 @@ export const Queue = memo(function Queue() {
                 placeholder="搜索任务"
                 value={query}
                 onChange={(e) => {
+                  setRecent([]);
                   setQuery(e.target.value);
                   setPage(1);
                 }}
@@ -549,7 +595,7 @@ export const Queue = memo(function Queue() {
             </label>
           </div>
           {filter === "done" && historyError && <ErrorBox text={historyError} />}
-          <div className="task-list">
+          <div className="task-list" ref={listRef}>
             {filter === "done" ? (
               doneTasks.length ? (
                 doneTasks.map(({ task, fileState }) => {
@@ -559,6 +605,7 @@ export const Queue = memo(function Queue() {
                     <article
                       className={`task-row is-done ${selected?.id === task.id ? "is-selected" : ""}`}
                       key={task.id}
+                      data-task-id={task.id}
                     >
                       <div
                         className={`file-icon file-${task.status} ${missing ? "is-missing" : ""}`}
@@ -648,6 +695,24 @@ export const Queue = memo(function Queue() {
                   />
                 )
               )
+            ) : welcome ? (
+              <div className="queue-welcome">
+                <span className="welcome-icon"><ArrowDownToLine size={26} /></span>
+                <h2>开始第一次下载</h2>
+                <p>粘贴 GitHub 仓库地址挑选版本，或用附件直链直接下载。</p>
+                <Button variant="default" onClick={() => navigate("new")}>新建下载</Button>
+                <div className="welcome-tips">
+                  <button onClick={() => pageRef.current?.querySelector("textarea")?.focus()}>
+                    <kbd className="kbd">Ctrl V</kbd> 粘贴链接
+                  </button>
+                  <button onClick={() => notify("从浏览器拖入仓库或 Release 页面即可选版本，拖入附件直链可直接下载。")}>
+                    <MousePointer2 size={15} /> 拖入浏览器链接
+                  </button>
+                  <button onClick={() => navigate("software")}>
+                    <Package size={15} /> 我的软件 · 追踪更新
+                  </button>
+                </div>
+              </div>
             ) : visibleTasks.length === 0 ? (
               <Empty
                 title={
@@ -670,8 +735,9 @@ export const Queue = memo(function Queue() {
             ) : (
               pagedTasks.map((task) => (
                 <article
-                  className={`task-row ${selected?.id === task.id ? "is-selected" : ""} ${fresh.has(task.id) ? "is-new" : ""} ${drag.dragging === task.id ? "is-dragging" : ""}`}
+                  className={`task-row ${selected?.id === task.id ? "is-selected" : ""} ${task.status === "completed" ? "is-completing" : fresh.has(task.id) ? "is-new" : ""} ${drag.dragging === task.id ? "is-dragging" : ""}`}
                   key={task.id}
+                  data-task-id={task.id}
                   ref={sortable.length > 1 && sortable.includes(task.id) ? drag.register(task.id) : undefined}
                   data-sortable={(sortable.length > 1 && sortable.includes(task.id)) || undefined}
                 >
@@ -689,7 +755,7 @@ export const Queue = memo(function Queue() {
                     </button>
                   ) : (
                     <div className={`file-icon file-${task.status}`}>
-                      <ArrowDownToLine size={19} />
+                      {task.status === "completed" ? <CompletionCheck /> : <ArrowDownToLine size={19} />}
                     </div>
                   )}
                   <div className="task-row-main">
@@ -715,7 +781,12 @@ export const Queue = memo(function Queue() {
                           ? `排第 ${queueRank(task)} 位`
                           : "—"}
                     </span>
-                    {task.status === "failed" ? (
+                    {task.status === "completed" ? (
+                      <Button variant="ghost" size="icon" disabled={busy}
+                        aria-label={`打开 ${task.filename} 所在文件夹`} onClick={() => openFolder(task)}>
+                        <FolderOpen size={15} />
+                      </Button>
+                    ) : task.status === "failed" ? (
                       <Button
                         size="sm"
                         aria-label={`重试 ${task.filename}`}
@@ -805,7 +876,7 @@ export const Queue = memo(function Queue() {
 });
 
 /** 队列顶部的快速下载：附件链接直接加入队列，仓库地址转到新建下载挑选版本。 */
-function QuickDownload() {
+export function QuickDownload() {
   const { lastDirectory, connected } = useWorkspaceSelector((workspace) => ({
     lastDirectory: workspace.snapshot?.lastDirectory ?? null,
     connected: workspace.connected,
@@ -814,41 +885,35 @@ function QuickDownload() {
   const [directory, setDirectory] = useState<string | null>(null);
   const target = directory ?? lastDirectory;
   const { busy, run, active } = useJob();
-  const detected = detectSource(text);
+  const animation = useOverlayMotion(POPOVER_VARIANTS);
+  const [preview, setPreview] = useState<{ text: string; source: LinkSuggestion | null }>();
+  const [extracted, setExtracted] = useState(false);
+  const mixed = useMemo(() => mixedAddresses(text), [text]);
+  const detected = preview?.text === text ? preview.source : undefined;
+  useEffect(() => {
+    if (!text.trim() || mixed) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      recognizeSource(text).then(source => {
+        if (!stale) setPreview({ text, source });
+      }).catch(() => {
+        if (!stale) setPreview({ text, source: null });
+      });
+    }, 100);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [text, mixed]);
+  const kind = !text.trim() ? "empty" : mixed ? "mixed" : detected?.kind ?? (detected === null ? "unknown" : "pending");
+  const label = kind === "links" ? `${detected?.count} 个附件`
+    : kind === "repository" ? "仓库 · 选版本"
+    : kind === "mixed" ? "请分开输入" : "未识别";
   const submit = () =>
     run(async () => {
-      if (detected.kind === "repository") {
-        openRepository(detected.lines[0]);
-        setText("");
-        return;
+      const source = mixed ? null : detected === undefined ? await recognizeSource(text) : detected;
+      const remaining = await quickDownload(source, target);
+      if (remaining !== undefined && active.current) {
+        setText(remaining);
+        setExtracted(false);
       }
-      if (detected.kind !== "links") {
-        notify("请粘贴附件链接（每行一个），或者单独粘贴一个仓库地址。");
-        return;
-      }
-      if (!target) {
-        // 还没有用过任何保存位置时，转到新建下载选择目录。
-        openRepository(detected.lines.join("\n"), false);
-        setText("");
-        return;
-      }
-      const result = await request<{
-        items: { status: string; message: string | null; input: string }[];
-      }>("create", { urls: detected.lines, directory: target, route: null });
-      if (!active.current) return;
-      const created = result.items.filter((item) => item.status === "created");
-      const failed = result.items.filter((item) => item.status !== "created");
-      if (created.length) setText(failed.map((item) => item.input).join("\n"));
-      if (failed.length)
-        notify(
-          `${created.length ? `已加入 ${created.length} 个，` : ""}${failed.length} 个没有加入：${failed[0].message ?? "请检查链接"}`,
-          created.length ? "info" : "error",
-        );
-      else
-        notify(
-          `已加入下载队列，保存到「${target.split(/[\\/]/).filter(Boolean).pop() ?? target}」`,
-          "success",
-        );
     });
   return (
     <div className="quick-download">
@@ -856,20 +921,30 @@ function QuickDownload() {
       <textarea
         aria-label="快速下载"
         rows={1}
-        placeholder="粘贴附件链接直接下载，或粘贴仓库地址挑选版本"
+        placeholder="粘贴附件直链或 GitHub 仓库地址"
         value={text}
         disabled={busy}
         spellCheck={false}
-        onChange={(event) => setText(event.target.value)}
-        onPaste={(event) => pasteSource(event, setText)}
+        onChange={(event) => {
+          setExtracted(false);
+          setText(event.target.value);
+        }}
+        onPaste={(event) => {
+          const raw = event.clipboardData.getData("text/plain").trim();
+          if (mixedAddresses(raw)) return;
+          pasteSource(event, value => {
+            setExtracted(/\s/.test(raw) && raw.replaceAll("\r", "") !== value.trim());
+            setText(value);
+          });
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
-            if (text.trim()) submit();
+            if (connected && text.trim()) submit();
           }
         }}
       />
-      {detected.kind === "links" && (
+      {kind === "links" && (
         <button
           className="quick-target"
           title={target ? `保存到 ${target}，点击更改` : "选择保存位置"}
@@ -884,41 +959,47 @@ function QuickDownload() {
           }
         >
           <FolderOpen size={13} />
-          {target ? target.split(/[\\/]/).filter(Boolean).pop() : "选择位置"}
+          <span>{target ? target.split(/[\\/]/).filter(Boolean).pop() : "选择位置"}</span>
         </button>
       )}
+      <span className="quick-feedback" role="status">
+        <AnimatePresence initial={false}>
+          {kind === "empty" ? (
+            <kbd className="kbd" key="paste" aria-hidden="true">Ctrl V</kbd>
+          ) : kind !== "pending" && (
+            <motion.span key={kind} {...animation} className="quick-badge" data-kind={kind}>
+              {kind === "repository" ? <GitBranch size={13} /> : kind === "links" ? <LinkIcon size={13} /> : <TriangleAlert size={13} />}
+              {detected && (extracted || (/\s/.test(text.trim()) && detected.source !== text.trim())) && "已提取 · "}
+              {label}
+            </motion.span>
+          )}
+        </AnimatePresence>
+      </span>
       <Button
         size="sm"
         variant="default"
         disabled={busy || !connected || !text.trim()}
         onClick={submit}
       >
-        {detected.kind === "repository" ? "读取版本" : "下载"}
+        {kind === "repository" ? "读取版本" : kind === "links" && target ? "立即下载" : "下载"}
       </Button>
     </div>
   );
 }
 
-function TaskInspector({
-  task: selected,
-  busy,
-  closeRef,
-  onClose,
-  onAct,
-  onRedownload,
-  run,
-}: {
+interface InspectorProps {
   task: Task;
   busy: boolean;
-  closeRef: Ref<HTMLButtonElement>;
-  onClose(): void;
   onAct(task: Task, action: string): void;
   onRedownload(task: Task): void;
   run(fn: () => Promise<unknown>): Promise<void>;
+}
+
+function TaskInspector({ closeRef, onClose, ...body }: InspectorProps & {
+  closeRef: Ref<HTMLButtonElement>;
+  onClose(): void;
 }) {
-  const confirm = useConfirm();
-  const diagnostics = useWorkspaceSelector(({ snapshot }) => snapshot?.diagnostics);
-  const finished = terminal(selected.status);
+  const selected = body.task;
   return (
     <aside
       className="inspector"
@@ -946,6 +1027,32 @@ function TaskInspector({
           <X size={17} />
         </Button>
       </div>
+      <div style={{ display: "grid" }}>
+        <AnimatePresence initial={false}>
+          <InspectorBody key={selected.id} {...body} />
+        </AnimatePresence>
+      </div>
+    </aside>
+  );
+}
+
+function InspectorBody({
+  task: selected, busy, onAct, onRedownload, run,
+}: InspectorProps) {
+  const confirm = useConfirm();
+  const diagnostics = useWorkspaceSelector(({ snapshot }) => snapshot?.diagnostics);
+  const finished = terminal(selected.status);
+  const present = useIsPresent();
+  const reduced = useMotionDisabled();
+  return (
+    <motion.div
+      ref={node => { if (node) node.inert = !present; }}
+      style={{ gridArea: "1 / 1", minWidth: 0 }}
+      initial={reduced ? false : { opacity: 0, y: 4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: reduced ? 0 : 0.12, ease: EASE_TIGHT }}
+    >
       <div className="inspector-file">
         <h2>{selected.filename}</h2>
         <p>
@@ -1168,6 +1275,6 @@ function TaskInspector({
           {finished ? "移除记录" : "取消下载"}
         </Button>
       </div>
-    </aside>
+    </motion.div>
   );
 }

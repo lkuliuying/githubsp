@@ -282,13 +282,7 @@ export function QueueOverview({
             <strong>{todayCount} 个</strong>
           </div>
         </div>
-        <div className="rail-speed">
-          <div className="rail-speed-head">
-            <small>最近 60 秒速度</small>
-            <span className={speed > 0 ? "is-live" : ""}>{bytes(speed)}/s</span>
-          </div>
-          <Sparkline values={samples} />
-        </div>
+        <Sparkline values={samples} speed={speed} />
       </RailCard>
       {snapshot && locals && (
         <UpdatesCard

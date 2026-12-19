@@ -30,7 +30,7 @@ function Activity() {
           onClick={() => navigate("queue")}
         >
           <span>
-            <strong><i className="live-dot" />{bytes(speed)}/s</strong>
+            <strong><i className="live-dot" data-active={activeCount > 0 || undefined} />{bytes(speed)}/s</strong>
             <small>{activeCount} 个进行中</small>
           </span>
         </motion.button>

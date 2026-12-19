@@ -1,5 +1,8 @@
 import { PageHeader, usePageActive, usePageActiveRef } from "@/components/PageActivity";
 import { AssetPreferenceFields } from "@/components/AssetPreferenceFields";
+import { AnimatePresence, motion } from "motion/react";
+import { BANNER_VARIANTS, useOverlayMotion } from "@/lib/motion";
+import { RollingNumber } from "@/components/RollingNumber";
 import { Markdown } from "@/components/Markdown";
 import { downloadDraft, openRepository } from "@/lib/navigation";
 import { memo, useEffect, useRef, useState } from "react";
@@ -130,6 +133,7 @@ export const NewDownload = memo(function NewDownload() {
   const [selected, setSelected] = useState<string[]>([]);
   const [includePrerelease, setPrerelease] = useState(false);
   const [filter, setFilter] = useState("all");
+  const notesMotion = useOverlayMotion(BANNER_VARIANTS);
   const [notes, setNotes] = useState(false);
   const preferenceRepo = useRef("");
   const [preference, setPreference] = useState<AssetPreference>(defaultPreference);
@@ -488,18 +492,23 @@ export const NewDownload = memo(function NewDownload() {
                       <Button
                         size="sm"
                         variant="ghost"
+                        aria-expanded={notes}
                         onClick={() => setNotes(!notes)}
                       >
                         {notes ? "收起说明" : "更新说明"}
                       </Button>
                     </div>
-                    {notes && (
-                      <div className="release-notes">
-                        <Markdown>
-                          {release.notes || "此版本没有提供更新说明。"}
-                        </Markdown>
-                      </div>
-                    )}
+                    <AnimatePresence initial={false}>
+                      {notes && (
+                        <motion.div {...notesMotion} style={{ overflow: "hidden" }}>
+                          <div className="release-notes">
+                            <Markdown>
+                              {release.notes || "此版本没有提供更新说明。"}
+                            </Markdown>
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                     {!release.assets.length ? (
                       <SourceOnly repository={catalog.repository} release={release} />
                     ) : (<>
@@ -572,7 +581,7 @@ export const NewDownload = memo(function NewDownload() {
                         )
                         .map((asset) => (
                           <label
-                            className={`asset-row ${asset.unavailable ? "unavailable" : ""}`}
+                            className={`asset-row ${selected.includes(asset.url) ? "is-selected" : ""} ${asset.unavailable ? "unavailable" : ""}`}
                             key={asset.id}
                           >
                             <input
@@ -698,9 +707,7 @@ export const NewDownload = memo(function NewDownload() {
         <div className="download-submit">
           <div aria-live="polite" aria-atomic="true">
             <strong>
-              {mode === "repository"
-                ? selected.length
-                : urls.split(/\r?\n/).filter((v) => v.trim()).length}
+              <RollingNumber value={mode === "repository" ? selected.length : detected.lines.length} />
             </strong>{" "}
             个附件待确认
           </div>

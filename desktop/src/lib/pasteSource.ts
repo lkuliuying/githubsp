@@ -1,6 +1,19 @@
 import type { ClipboardEvent } from "react";
 import { request } from "./api";
 import type { LinkSuggestion } from "./clipboard";
+import { detectSource } from "./source";
+
+export function recognizeSource(text: string) {
+  return request<LinkSuggestion | null>("recognize", { text });
+}
+
+// 多行独立地址混用时不能让提取器默默丢弃仓库地址。
+export function mixedAddresses(text: string) {
+  const { kind, lines } = detectSource(text);
+  return kind === "mixed" && lines.every(line =>
+    /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/)?[\w.-]+\/[\w.-]+(?:\/\S*)?$/i.test(line),
+  );
+}
 
 const generations = new WeakMap<HTMLElement, number>();
 
@@ -23,7 +36,7 @@ export function pasteSource(
   const before = field.value.slice(0, start);
   const after = field.value.slice(end);
   event.preventDefault();
-  request<LinkSuggestion | null>("recognize", { text })
+  recognizeSource(text)
     .catch(() => null)
     .then((suggestion) => {
       if (!field.isConnected || field.value !== original || generations.get(field) !== generation) return;

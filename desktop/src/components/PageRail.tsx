@@ -1,5 +1,8 @@
+import { bytes } from "@/lib/model";
 import {
   useEffect,
+  useId,
+  useMemo,
   useLayoutEffect,
   useRef,
   useState,
@@ -52,33 +55,85 @@ export function RailCard({
   );
 }
 
-/** 最近一段时间的速度折线，数值单位任意，只看走势。 */
-export function Sparkline({ values }: { values: number[] }) {
-  const width = 100;
-  const height = 32;
+function speedCurve(values: number[]) {
   const max = Math.max(...values, 1);
-  const step = values.length > 1 ? width / (values.length - 1) : width;
-  const points = values.map(
-    (value, index) =>
-      `${(index * step).toFixed(2)},${(height - 1 - (value / max) * (height - 4)).toFixed(2)}`,
-  );
+  const step = 300 / Math.max(values.length - 1, 1);
+  const ys = values.map(value => 47 - 42 * Math.max(0, value) / max);
+  // 极值处切线水平，其余斜率取两侧较小值，确保贝塞尔控制点都在相邻样本之间。
+  const slopes = ys.map((y, i) => {
+    const left = y - ys[i - 1];
+    const right = ys[i + 1] - y;
+    return left * right > 0 ? Math.sign(left) * Math.min(Math.abs(left), Math.abs(right)) : 0;
+  });
+  let path = ys.length ? `M0 ${ys[0]}` : "";
+  for (let i = 1; i < ys.length; i++) {
+    path += ` C${(i - 2 / 3) * step} ${ys[i - 1] + slopes[i - 1] / 3} ${(i - 1 / 3) * step} ${ys[i] - slopes[i] / 3} ${i * step} ${ys[i]}`;
+  }
+  return { path, ys };
+}
+
+export function Sparkline({ values, speed }: { values: number[]; speed: number }) {
+  const gradient = useId();
+  const [cursor, setCursor] = useState<number | null>(null);
+  const { path, ys } = useMemo(() => speedCurve(values), [values]);
+  const last = values.length - 1;
+  const index = cursor === null ? last : Math.min(last, cursor);
+  const reading = `${last - index} 秒前 · ${bytes(values[index] ?? 0)}/s`;
   return (
-    <svg
-      className="sparkline"
-      viewBox={`0 0 ${width} ${height}`}
-      preserveAspectRatio="none"
-      aria-hidden="true"
-    >
-      {points.length > 1 && (
-        <>
-          <polygon
-            className="sparkline-area"
-            points={`0,${height} ${points.join(" ")} ${width},${height}`}
-          />
-          <polyline className="sparkline-line" points={points.join(" ")} />
-        </>
+    <div className="rail-speed">
+      <div className="rail-speed-head">
+        <small>最近 60 秒速度</small>
+        <span key={cursor === null ? "live" : "sample"} className={speed > 0 || cursor !== null ? "is-live" : ""}>
+          {cursor === null ? `${bytes(speed)}/s` : reading}
+        </span>
+      </div>
+      {last >= 0 && (
+        <div
+          className="sparkline"
+          role="slider"
+          tabIndex={0}
+          aria-label="查看最近下载速度"
+          aria-valuemin={0}
+          aria-valuemax={last}
+          aria-valuenow={index}
+          aria-valuetext={reading}
+          onKeyDown={event => {
+            if (event.key === "ArrowLeft" || event.key === "ArrowDown") setCursor(Math.max(0, index - 1));
+            else if (event.key === "ArrowRight" || event.key === "ArrowUp") setCursor(Math.min(last, index + 1));
+            else if (event.key === "Home") setCursor(0);
+            else if (event.key === "End") setCursor(last);
+            else if (event.key === "Escape") setCursor(null);
+            else return;
+            event.preventDefault();
+          }}
+          onBlur={() => setCursor(null)}
+          onMouseMove={event => {
+            // clientX 和 rect 已含相同的 zoom，按占比换算到采样序号。
+            const { left, width } = event.currentTarget.getBoundingClientRect();
+            if (width) setCursor(Math.max(0, Math.min(last, Math.round((event.clientX - left) / width * last))));
+          }}
+          onMouseLeave={() => setCursor(null)}
+        >
+          <svg viewBox="0 0 300 52" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1">
+                <stop stopColor="var(--progress)" stopOpacity=".23" />
+                <stop offset="1" stopColor="var(--progress)" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            <path className="sparkline-grid" d="M0 19H300 M0 33H300" />
+            {last > 0 && <path fill={`url(#${gradient})`} d={`${path} L300 47 H0 Z`} />}
+            <path className="sparkline-line" d={path} />
+          </svg>
+          {values[last] > 0 && <i className="live-dot" data-active style={{ top: `${ys[last] / 52 * 100}%` }} />}
+          {cursor !== null && (
+            <span className="sparkline-guide" style={{ left: `${last ? index / last * 100 : 100}%` }}>
+              <i style={{ top: `${ys[index] / 52 * 100}%` }} />
+            </span>
+          )}
+        </div>
       )}
-    </svg>
+    </div>
   );
 }
 

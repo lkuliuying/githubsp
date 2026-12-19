@@ -684,6 +684,7 @@ input[type="checkbox"]:focus-visible {
   border-radius: 12px;
 }
 .live-dot {
+  position: relative;
   width: 5px;
   height: 5px;
   border-radius: 50%;
@@ -782,3 +783,42 @@ input[type="checkbox"]:focus-visible {
   letter-spacing: 0;
   color: var(--muted);
 }
+
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: linear-gradient(var(--surface-elevated), var(--surface-muted));
+  box-shadow: var(--inner-highlight), 0 1.5px var(--border), 0 2px 3px #1529470a;
+  font: 500 11px/1 "Segoe UI", sans-serif;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.dark .kbd {
+  box-shadow: var(--inner-highlight), 0 1.5px #101114, 0 2px 3px #0003;
+}
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  pointer-events: none;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  font-size: 18px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--surface) 76%, transparent);
+  backdrop-filter: blur(8px);
+}
+.drop-overlay::before {
+  content: "";
+  position: absolute;
+  inset: 20px;
+  border: 2px dashed color-mix(in srgb, var(--progress) 62%, transparent);
+  border-radius: 16px;
+}
+.drop-overlay svg { color: var(--progress); }

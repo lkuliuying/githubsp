@@ -1,6 +1,6 @@
 // 拖动排序：按住把手上下拖，其他行让位，松手后提交新位置。
 // 交互参考 cult-ui sortable-list（MIT），见 THIRD_PARTY_NOTICES.md。
-// 用指针事件实现，不用 HTML5 拖放：Tauri 在 Windows 上接管了窗口的文件拖放，HTML5 拖放事件不可靠。
+// 内部排序使用指针事件，HTML5 拖放留给外部链接。
 import {
   useLayoutEffect,
   useRef,

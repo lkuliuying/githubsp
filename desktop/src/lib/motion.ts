@@ -30,8 +30,12 @@ export const BANNER_VARIANTS = {
 };
 
 // Motion 的 reducedMotion 仍允许高度和透明度动画，减少动态效果时一并跳过。
+export function useMotionDisabled() {
+  return useContext(MotionConfigContext).reducedMotion === "always";
+}
+
 export function useOverlayMotion(variants: Variants) {
-  const reduced = useContext(MotionConfigContext).reducedMotion === "always";
+  const reduced = useMotionDisabled();
   return reduced ? {} : { variants, initial: "hidden", animate: "visible", exit: "exit" };
 }
 
