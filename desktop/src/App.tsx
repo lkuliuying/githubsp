@@ -23,6 +23,7 @@ import {
   request,
   useWorkspaceSelector,
 } from "./lib/api";
+import { CommandPalette } from "./components/CommandPalette";
 import { Navigation } from "./components/Navigation";
 import { ClipboardPrompt } from "./components/ClipboardPrompt";
 import { DropOverlay } from "./components/DropOverlay";
@@ -68,6 +69,7 @@ function Shell({ reduced }: { reduced: boolean }) {
       hasSnapshot: !!snapshot,
     }));
   const { dark } = useAppearance();
+  const [palette, showPalette] = useState(false);
   const [notices, showNotices] = useState(false);
   const toastMotion = useOverlayMotion(TOAST_VARIANTS);
   const noticeMotion = useOverlayMotion(POPOVER_VARIANTS);
@@ -146,6 +148,14 @@ function Shell({ reduced }: { reduced: boolean }) {
   }, [message]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
+          event.key.toLowerCase() === "k" && !event.isComposing) {
+        event.preventDefault();
+        if (event.repeat || document.querySelector('[aria-modal="true"]:not(.command-overlay), .modal')) return;
+        showNotices(false);
+        showPalette(open => !open);
+        return;
+      }
       if (
         (event.ctrlKey || event.metaKey) &&
         event.key.toLowerCase() === "n" &&
@@ -161,7 +171,8 @@ function Shell({ reduced }: { reduced: boolean }) {
   }, []);
   return (
     <div className="app-shell">
-      <Navigation reduced={reduced} />
+      <Navigation reduced={reduced} onSearch={() => showPalette(true)} />
+      <CommandPalette open={palette} onClose={() => showPalette(false)} reduced={reduced} />
       <main className="main-workspace">
         <div className="titlebar" data-tauri-drag-region>
           <div id="page-header-slot" data-tauri-drag-region />

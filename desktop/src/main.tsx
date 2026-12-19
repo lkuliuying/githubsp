@@ -4,12 +4,13 @@ import { NoticeApp } from "./NoticeApp";
 import { ConfirmProvider } from "./components/common";
 import "./styles.css";
 import { applyAppearance } from "./lib/appearance";
-import { applyZoom } from "./lib/zoom";
+import { applyZoom, syncZoom } from "./lib/zoom";
 
 const isNotice = new URLSearchParams(location.search).has("notice");
-// 首次渲染前应用外观和缩放，避免先闪一下默认样式。提醒窗口尺寸固定，不跟随界面缩放。
+// 首次渲染前应用外观和缩放，避免先闪一下默认样式。
 applyAppearance();
-if (!isNotice) applyZoom();
+applyZoom();
+if (isNotice) window.addEventListener("storage", syncZoom);
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   isNotice ? <ConfirmProvider><NoticeApp /></ConfirmProvider> : <App />,

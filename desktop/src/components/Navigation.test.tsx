@@ -11,7 +11,7 @@ afterEach(() => {
 
 it("品牌区可拖动，速率胶囊仅在运行或有速度时显示，点击进入队列", async () => {
   navigate("settings");
-  const { container } = render(<Navigation reduced={false} />);
+  const { container } = render(<Navigation reduced={false} onSearch={() => {}} />);
   expect(screen.getByText("GitHubSP").hasAttribute("data-tauri-drag-region")).toBe(true);
   const activity = () => container.querySelector(".sidebar-activity");
   expect(activity()).toBeNull();

@@ -22,6 +22,13 @@ export function applyZoom() {
   root.style.setProperty("--ui-zoom", String(current / 100));
 }
 
+export function syncZoom(event: StorageEvent) {
+  if (event.key !== KEY) return;
+  current = read();
+  applyZoom();
+  listeners.forEach(listener => listener());
+}
+
 export function setZoom(value: number) {
   current = value;
   try {

@@ -3,6 +3,7 @@ import { Fragment, memo } from "react";
 import {
   Download,
   Plus,
+  Search,
   LayoutGrid,
   Settings,
 } from "lucide-react";
@@ -39,14 +40,14 @@ function Activity() {
   );
 }
 
-const items = [
+export const navigationItems = [
   { view: "queue", label: "下载队列", icon: Download },
   { view: "new", label: "新建下载", icon: Plus },
   { view: "software", label: "我的软件", icon: LayoutGrid },
   { view: "settings", label: "设置", icon: Settings },
 ] as const;
 
-export const Navigation = memo(function Navigation({ reduced }: { reduced: boolean }) {
+export const Navigation = memo(function Navigation({ reduced, onSearch }: { reduced: boolean; onSearch(): void }) {
   const { view, unfinished, updates } = useWorkspaceSelector((workspace) => {
     const snap = workspace.snapshot;
     return {
@@ -70,13 +71,20 @@ export const Navigation = memo(function Navigation({ reduced }: { reduced: boole
         <img src={icon} alt="" width="22" height="22" draggable={false} />
         GitHubSP
       </div>
+      <button type="button" className="command-trigger" onClick={onSearch}
+        aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k" aria-label="搜索或命令">
+        <Search size={15} />
+        <span>搜索<span>或命令</span></span>
+        <kbd className="kbd">Ctrl K</kbd>
+      </button>
       <nav aria-label="主导航" ref={root}>
         <span className="nav-top-hl" ref={thumb} aria-hidden="true" />
-        {items.map(({ view: key, label, icon: Icon }) => (
+        {navigationItems.map(({ view: key, label, icon: Icon }) => (
           <Fragment key={key}>
             {key === "settings" && <Activity />}
             <button
               data-view={key}
+              data-tooltip={key === "new" ? "新建下载 (Ctrl+N)" : undefined}
               aria-current={view === key ? "page" : undefined}
               className={`nav-item ${view === key ? "active" : ""} ${key === "settings" ? "nav-settings" : ""}`}
               onClick={() => navigate(key)}

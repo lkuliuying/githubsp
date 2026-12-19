@@ -45,3 +45,34 @@ it("新提醒解除暂停并清除旧错误，清空时立即隐藏", () => {
   act(() => vi.advanceTimersByTime(8000));
   expect(request).toHaveBeenCalledTimes(2);
 });
+
+it("悬停和聚焦同时暂停，离开后只消耗剩余时间", () => {
+  vi.useFakeTimers();
+  push(1, "timer");
+  const { container } = render(<NoticeApp />);
+  const card = container.firstChild!;
+  const timer = container.querySelector(".desktop-notice-timer");
+  const close = screen.getByRole("button", { name: "关闭提醒" });
+  act(() => vi.advanceTimersByTime(3100));
+  fireEvent.mouseEnter(card);
+  fireEvent.focus(close);
+  fireEvent.mouseLeave(card);
+  act(() => vi.advanceTimersByTime(10000));
+  expect(timer?.classList.contains("is-paused")).toBe(true);
+  fireEvent.blur(close);
+  expect(container.querySelector(".desktop-notice-timer")).toBe(timer);
+  act(() => vi.advanceTimersByTime(4899));
+  expect(request).not.toHaveBeenCalled();
+  act(() => vi.advanceTimersByTime(1));
+  expect(request).toHaveBeenCalledExactlyOnceWith("hideNotice");
+});
+
+it("点击关闭取消剩余计时", () => {
+  vi.useFakeTimers();
+  push(1, "close");
+  render(<NoticeApp />);
+  fireEvent.click(screen.getByRole("button", { name: "关闭提醒" }));
+  expect(request).toHaveBeenCalledExactlyOnceWith("hideNotice");
+  act(() => vi.advanceTimersByTime(9000));
+  expect(request).toHaveBeenCalledTimes(1);
+});

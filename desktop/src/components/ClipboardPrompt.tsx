@@ -83,6 +83,21 @@ export const ClipboardPrompt = memo(function ClipboardPrompt({ enabled }: { enab
 
   useEffect(() => {
     let cancelled = false;
+    const paste = async () => {
+      try {
+        const result = await request<ClipboardResult>("clipboard", {
+          known: null,
+          manual: true,
+        });
+        if (cancelled) return;
+        seen = result.sequence;
+        setSuggestion(null);
+        if (result.suggestion) open(result.suggestion);
+        else notify("剪贴板里没有识别到 GitHub 仓库、版本页或附件链接");
+      } catch (error) {
+        if (!cancelled) notify(String(error), "error");
+      }
+    };
     const keydown = (event: KeyboardEvent) => {
       if (
         !(event.ctrlKey || event.metaKey) ||
@@ -97,25 +112,13 @@ export const ClipboardPrompt = memo(function ClipboardPrompt({ enabled }: { enab
       )
         return;
       event.preventDefault();
-      void (async () => {
-        try {
-          const result = await request<ClipboardResult>("clipboard", {
-            known: null,
-            manual: true,
-          });
-          if (cancelled) return;
-          seen = result.sequence;
-          setSuggestion(null);
-          if (result.suggestion) open(result.suggestion);
-          else notify("剪贴板里没有识别到 GitHub 仓库、版本页或附件链接");
-        } catch (error) {
-          if (!cancelled) notify(String(error), "error");
-        }
-      })();
+      void paste();
     };
+    window.addEventListener("githubsp:paste", paste);
     document.addEventListener("keydown", keydown);
     return () => {
       cancelled = true;
+      window.removeEventListener("githubsp:paste", paste);
       document.removeEventListener("keydown", keydown);
     };
   }, [enabled]);

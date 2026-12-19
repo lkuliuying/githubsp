@@ -454,7 +454,7 @@ export const Queue = memo(function Queue() {
               <SpeedLimitPopover settings={snapshot.settings} disabled={!connected} />
             )}
           </div>
-          <Button variant="default" aria-label="新建下载" onClick={() => navigate("new")}>
+          <Button variant="default" aria-label="新建下载" tooltip="新建下载 (Ctrl+N)" onClick={() => navigate("new")}>
             <ArrowDownToLine size={16} />
             <span className="collapsible-label">新建下载</span>
           </Button>
@@ -701,7 +701,7 @@ export const Queue = memo(function Queue() {
                 <span className="welcome-icon"><ArrowDownToLine size={26} /></span>
                 <h2>开始第一次下载</h2>
                 <p>粘贴 GitHub 仓库地址挑选版本，或用附件直链直接下载。</p>
-                <Button variant="default" onClick={() => navigate("new")}>新建下载</Button>
+                <Button variant="default" tooltip="新建下载 (Ctrl+N)" onClick={() => navigate("new")}>新建下载</Button>
                 <div className="welcome-tips">
                   <button onClick={() => pageRef.current?.querySelector("textarea")?.focus()}>
                     <kbd className="kbd">Ctrl V</kbd> 粘贴链接
@@ -729,7 +729,7 @@ export const Queue = memo(function Queue() {
                 action={
                   !query &&
                   filter === "unfinished" && (
-                    <Button onClick={() => navigate("new")}>新建下载</Button>
+                    <Button tooltip="新建下载 (Ctrl+N)" onClick={() => navigate("new")}>新建下载</Button>
                   )
                 }
               />

@@ -8,6 +8,7 @@ mod system_actions;
 
 use service::Service;
 use std::sync::{atomic::Ordering, Arc, Mutex};
+use tauri::window::{ProgressBarState, ProgressBarStatus};
 use tauri::{Emitter, Manager};
 
 struct MicaSupported(bool);
@@ -288,6 +289,49 @@ fn install_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+fn compute_taskbar_progress(tasks: &[githubsp_lib::model::Task]) -> ProgressBarState {
+    use githubsp_lib::model::TaskStatus::{Failed, Paused, Queued, WaitingNetwork};
+    use ProgressBarStatus as Bar;
+
+    let running = tasks.iter().any(|task| task.status.running());
+    let paused = tasks
+        .iter()
+        .any(|task| matches!(task.status, Paused | WaitingNetwork));
+    let (status, progress) = if running || paused {
+        let (mut downloaded, mut total) = (0u128, 0u128);
+        for task in tasks {
+            let included = task.status == Queued
+                || if running {
+                    task.status.running()
+                } else {
+                    matches!(task.status, Paused | WaitingNetwork)
+                };
+            if included {
+                if let Some(size) = task.total.filter(|&size| size > 0) {
+                    downloaded += u128::from(task.downloaded.min(size));
+                    total += u128::from(size);
+                }
+            }
+        }
+        let percent = (downloaded * 100).checked_div(total).map(|n| n as u64);
+        if !running {
+            (Bar::Paused, percent.or(Some(100)))
+        } else if percent.is_some() {
+            (Bar::Normal, percent)
+        } else {
+            (Bar::Indeterminate, None)
+        }
+    } else if tasks.iter().any(|task| task.status == Failed) {
+        (Bar::Error, Some(100))
+    } else {
+        (Bar::None, None)
+    };
+    ProgressBarState {
+        status: Some(status),
+        progress,
+    }
+}
+
 fn stream_state(app: tauri::AppHandle, service: Arc<Service>) {
     tauri::async_runtime::spawn(async move {
         let (notice_tx, mut notice_rx) = tokio::sync::mpsc::channel::<()>(1);
@@ -313,6 +357,7 @@ fn stream_state(app: tauri::AppHandle, service: Arc<Service>) {
         let mut receiver = service.state.clone();
         let mut previous: Option<Arc<githubsp_lib::model::Snapshot>> = None;
         let mut last_tray: Option<(usize, usize)> = None;
+        let mut last_progress = None;
         let mut timer = tokio::time::interval(std::time::Duration::from_millis(250));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         while !service.closing.load(Ordering::Acquire) {
@@ -324,6 +369,21 @@ fn stream_state(app: tauri::AppHandle, service: Arc<Service>) {
                 continue;
             };
             log::set_enabled(snapshot.settings.log_enabled);
+            if service.closing.load(Ordering::Acquire) {
+                break;
+            }
+            let progress = compute_taskbar_progress(&snapshot.tasks);
+            let key = (
+                progress.status.as_ref().map(std::mem::discriminant),
+                progress.progress,
+            );
+            if last_progress != Some(key) {
+                if let Some(window) = app.get_webview_window("main") {
+                    if window.set_progress_bar(progress).is_ok() {
+                        last_progress = Some(key);
+                    }
+                }
+            }
             if let Some(previous) = &previous {
                 log::transitions(previous, &snapshot);
                 let background = app.get_webview_window("main").is_some_and(|w| {
@@ -369,9 +429,14 @@ fn stream_state(app: tauri::AppHandle, service: Arc<Service>) {
 }
 
 fn show_notice(app: &tauri::AppHandle) {
+    let theme = app
+        .get_webview_window("main")
+        .and_then(|window| window.theme().ok());
     if let Some(window) = app.get_webview_window("notice") {
+        let _ = window.set_theme(theme);
         #[cfg(windows)]
         let shown = window.hwnd().map(|hwnd| {
+            platform::enable_notice_frame(hwnd.0);
             use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
             // HWND 来自仍由 Tauri 持有的提醒窗口，返回值仅表示此前是否可见。
             unsafe {
@@ -382,6 +447,8 @@ fn show_notice(app: &tauri::AppHandle) {
         let shown = window.show();
         if let Err(error) = shown {
             log::write("error", &format!("提醒窗口显示失败：{error}"));
+        } else {
+            let _ = window.emit("notice-shown", ());
         }
         return;
     }
@@ -394,12 +461,18 @@ fn show_notice(app: &tauri::AppHandle) {
     .inner_size(380.0, 290.0)
     .resizable(false)
     .decorations(false)
+    .theme(theme)
+    .shadow(true)
     .always_on_top(true)
     .skip_taskbar(true)
     .focused(false)
     .build();
     match result {
         Ok(window) => {
+            #[cfg(windows)]
+            if let Ok(hwnd) = window.hwnd() {
+                platform::enable_notice_frame(hwnd.0);
+            }
             if let Ok(Some(monitor)) = window.primary_monitor() {
                 let scale = monitor.scale_factor();
                 let position = monitor.position();
@@ -413,5 +486,125 @@ fn show_notice(app: &tauri::AppHandle) {
             }
         }
         Err(error) => log::write("error", &format!("提醒窗口初始化失败：{error}")),
+    }
+}
+
+#[cfg(test)]
+mod taskbar_tests {
+    use super::*;
+    use githubsp_lib::model::{
+        Task,
+        TaskStatus::{self, *},
+    };
+    use ProgressBarStatus as Bar;
+
+    fn task(status: TaskStatus, downloaded: u64, total: Option<u64>) -> Task {
+        serde_json::from_value(serde_json::json!({
+            "id":"1", "url":"", "filename":"test", "directory":"", "status":status,
+            "downloaded":downloaded, "total":total, "speed":0, "verification":"pending",
+            "createdAt":0, "revision":0
+        }))
+        .unwrap()
+    }
+
+    fn check(tasks: &[Task], status: Bar, progress: Option<u64>) {
+        let state = compute_taskbar_progress(tasks);
+        assert_eq!(
+            std::mem::discriminant(&state.status.unwrap()),
+            std::mem::discriminant(&status)
+        );
+        assert_eq!(state.progress, progress);
+    }
+
+    #[test]
+    fn idle_and_failure() {
+        check(&[], Bar::None, None);
+        check(
+            &[
+                task(Completed, 4, Some(4)),
+                task(Cancelled, 1, None),
+                task(Queued, 0, Some(4)),
+            ],
+            Bar::None,
+            None,
+        );
+        check(
+            &[task(Failed, 0, None), task(Completed, 9, Some(9))],
+            Bar::Error,
+            Some(100),
+        );
+    }
+
+    #[test]
+    fn paused_overrides_failure() {
+        for status in [Paused, WaitingNetwork] {
+            check(
+                &[task(status, 0, None), task(Failed, 5, Some(8))],
+                Bar::Paused,
+                Some(100),
+            );
+        }
+        check(
+            &[task(Paused, 3, Some(4)), task(WaitingNetwork, 1, Some(6))],
+            Bar::Paused,
+            Some(40),
+        );
+    }
+
+    #[test]
+    fn running_weights_only_known_active_and_queued_bytes() {
+        for status in [
+            Downloading,
+            Probing,
+            Retrying,
+            Verifying,
+            Pausing,
+            Cancelling,
+        ] {
+            check(
+                &[
+                    task(status, 9, None),
+                    task(Queued, 0, Some(0)),
+                    task(Paused, 1, Some(2)),
+                ],
+                Bar::Indeterminate,
+                None,
+            );
+        }
+        check(
+            &[task(Probing, 0, None), task(Queued, 0, Some(1))],
+            Bar::Normal,
+            Some(0),
+        );
+        check(
+            &[
+                task(Downloading, 5, Some(8)),
+                task(Queued, 1, Some(10)),
+                task(Verifying, 1, Some(0)),
+                task(Failed, 3, Some(3)),
+                task(Paused, 5, Some(8)),
+                task(Completed, 4, Some(4)),
+            ],
+            Bar::Normal,
+            Some(33),
+        );
+    }
+
+    #[test]
+    fn clamps_each_task_and_uses_wide_sums() {
+        check(
+            &[task(Downloading, u64::MAX, Some(1))],
+            Bar::Normal,
+            Some(100),
+        );
+        check(
+            &[
+                task(Downloading, u64::MAX, Some(u64::MAX)),
+                task(Verifying, u64::MAX, Some(u64::MAX)),
+                task(Queued, 0, Some(u64::MAX)),
+            ],
+            Bar::Normal,
+            Some(66),
+        );
     }
 }

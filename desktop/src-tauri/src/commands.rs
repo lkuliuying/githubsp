@@ -291,6 +291,9 @@ pub async fn quit(app: AppHandle, service: Arc<Service>) {
     if exit_if_failed(&app, &service) || service.closing.swap(true, Ordering::AcqRel) {
         return;
     }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_progress_bar(crate::compute_taskbar_progress(&[]));
+    }
     // 先通知本机 Agent 停止并取消目录查询与收藏请求，再等待命令排空，避免退出被长轮询或网络阻塞。
     service.agent_stop.send_replace(true);
     service.catalog.stop();

@@ -1,4 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { domMax, LazyMotion, motion, MotionConfig } from "motion/react";
+import { listen } from "@tauri-apps/api/event";
+import { EASE_TIGHT, EXIT_TRANSITION } from "./lib/motion";
+import { useZoom } from "./lib/zoom";
 import { isTauri } from "@tauri-apps/api/core";
 import {
   getCurrentWindow,
@@ -64,29 +68,74 @@ export function NoticeApp() {
       a.snapshot?.settings.reduceMotion === b.snapshot?.settings.reduceMotion &&
       !!a.snapshot === !!b.snapshot,
   );
-  useReducedMotion(!!snapshot?.settings.reduceMotion || !!bootstrap?.systemReduceMotion);
-  const { busy, run } = useJob();
-  const [paused, setPaused] = useState(false);
+  const reduced = useReducedMotion(!!snapshot?.settings.reduceMotion || !!bootstrap?.systemReduceMotion);
+  const [shown, setShown] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     void connect(controller.signal);
-    return () => controller.abort();
+    const listener = isTauri() ? listen("notice-shown", () => setShown(n => n + 1)) : undefined;
+    return () => {
+      controller.abort();
+      void listener?.then(unlisten => unlisten());
+    };
   }, []);
   const notices = [...(snapshot?.notices ?? [])].sort((a, b) => b.createdAt - a.createdAt);
-  const key = notices.map((notice) => notice.id).join(",");
+  const key = shown + ":" + notices.map(notice => notice.id).join(",");
   useEffect(() => {
-    setPaused(false);
     dismissMessage();
     if (snapshot && !notices.length)
       void request("hideNotice").catch((error) => notify(String(error), "error"));
   }, [key, !!snapshot]);
+  return (
+    <LazyMotion features={domMax}>
+      <MotionConfig reducedMotion={reduced ? "always" : "user"}>
+        {snapshot && notices.length ? (
+          <NoticeCard key={key} snapshot={snapshot} notices={notices}
+            error={message?.kind === "error" ? message.text : undefined}
+            instant={reduced || import.meta.env.MODE === "test"} />
+        ) : <div className="desktop-notice" data-tauri-drag-region />}
+      </MotionConfig>
+    </LazyMotion>
+  );
+}
+
+function NoticeCard({ snapshot, notices, error, instant }: {
+  snapshot: Snapshot;
+  notices: Notice[];
+  error?: string;
+  instant: boolean;
+}) {
+  const { busy, run } = useJob();
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const [hideFailed, setHideFailed] = useState(false);
+  const remaining = useRef(VISIBLE_MS);
+  const paused = hover || focus || busy || closing || hideFailed;
+  const zoom = useZoom();
+  const hide = () => setClosing(true);
   useEffect(() => {
-    if (paused || !notices.length) return;
-    const timer = setTimeout(() => {
-      void request("hideNotice").catch((error) => notify(String(error), "error"));
-    }, VISIBLE_MS);
+    if (paused) return;
+    const start = performance.now();
+    const timer = setTimeout(hide, remaining.current);
+    return () => {
+      clearTimeout(timer);
+      remaining.current = Math.max(0, remaining.current - (performance.now() - start));
+    };
+  }, [paused]);
+  useEffect(() => {
+    if (!closing) return;
+    const finish = () => {
+      void request("hideNotice").catch(error => {
+        setHideFailed(true);
+        setClosing(false);
+        notify(String(error), "error");
+      });
+    };
+    if (instant) return finish();
+    const timer = setTimeout(finish, EXIT_TRANSITION.duration * 1000);
     return () => clearTimeout(timer);
-  }, [paused, key, !!snapshot]);
+  }, [closing, instant]);
   // 窗口高度跟随内容，并贴住屏幕右下角（与 Rust 创建窗口时的位置一致）。
   const resize = useRef(Promise.resolve());
   const root = useRef<HTMLDivElement>(null);
@@ -99,13 +148,14 @@ export function NoticeApp() {
       if (cancelled) return;
       try {
         const win = getCurrentWindow();
-        await win.setSize(new LogicalSize(380, height));
+        const width = Math.round(380 * zoom / 100);
+        await win.setSize(new LogicalSize(width, height));
         const monitor = await primaryMonitor();
         if (!monitor || cancelled) return;
         const scale = monitor.scaleFactor;
         await win.setPosition(
           new PhysicalPosition(
-            Math.max(monitor.position.x, monitor.position.x + monitor.size.width - Math.round(400 * scale)),
+            Math.max(monitor.position.x, monitor.position.x + monitor.size.width - Math.round((width + 20) * scale)),
             Math.max(monitor.position.y, monitor.position.y + monitor.size.height - Math.round((height + 75) * scale)),
           ),
         );
@@ -114,34 +164,31 @@ export function NoticeApp() {
       }
     });
     return () => { cancelled = true; };
-  }, [key, message?.text, !!snapshot]);
-  const hide = () => {
-    setPaused(false);
-    void run(() => request("hideNotice"));
-  };
+  }, [error, zoom]);
   const open = (notice: Notice) =>
     run(async () => {
-      setPaused(false);
       await request("showMain", {
         view: notice.kind === "favorite_updated" ? "software" : "queue",
       });
-      await request("hideNotice");
+      hide();
     });
-  if (!snapshot || !notices.length)
-    return <div className="desktop-notice" data-tauri-drag-region />;
   const [latest, ...rest] = notices;
   const info = describe(latest, snapshot);
   const Icon =
     info.tone === "done" ? CheckCircle2 : info.tone === "failed" ? AlertCircle : BellRing;
+  const Card = instant ? "div" : motion.div;
+  const animation = instant ? {} : {
+    initial: { x: 22, opacity: 0 },
+    animate: closing ? { x: 22, opacity: 0 } : { x: 0, opacity: 1 },
+    transition: closing ? EXIT_TRANSITION : { duration: 0.2, ease: EASE_TIGHT },
+  };
   return (
-    <div
-      ref={root}
-      className="desktop-notice"
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocusCapture={() => setPaused(true)}
+    <Card ref={root} className="desktop-notice" {...animation}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocusCapture={() => setFocus(true)}
       onBlurCapture={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setPaused(false);
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocus(false);
       }}
     >
       <header data-tauri-drag-region>
@@ -174,9 +221,8 @@ export function NoticeApp() {
             disabled={busy}
             onClick={() =>
               run(async () => {
-                setPaused(false);
                 await request("openDirectory", { taskId: info.task!.id });
-                await request("hideNotice");
+                hide();
               })
             }
           >
@@ -209,13 +255,12 @@ export function NoticeApp() {
           })}
         </div>
       )}
-      {message?.kind === "error" && <p className="desktop-notice-error">{message.text}</p>}
+      {error && <p className="desktop-notice-error">{error}</p>}
       <div
-        key={`${key}-${paused}`}
         className={`desktop-notice-timer ${paused ? "is-paused" : ""}`}
         style={{ animationDuration: `${VISIBLE_MS}ms` }}
         aria-hidden="true"
       />
-    </div>
+    </Card>
   );
 }

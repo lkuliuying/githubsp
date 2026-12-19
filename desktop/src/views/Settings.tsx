@@ -56,7 +56,7 @@ import {
 import notices from "../../THIRD_PARTY_NOTICES.md?raw";
 
 // 改编自 magpie 的 set-tabs、prefs、segs 与设置搜索（MIT，固定来源见第三方声明）。
-const settingsTabs = [
+export const settingsTabs = [
   ["general", "通用", SlidersHorizontal],
   ["downloads", "下载", Download],
   ["network", "网络", Globe],
@@ -500,6 +500,21 @@ export const Settings = memo(function Settings() {
     setTab(next);
     setQuery("");
   }
+  useEffect(() => {
+    const jump = (event: Event) => {
+      const target = (event as CustomEvent<SettingsTab | "speed">).detail;
+      const next = target === "speed" ? "network" : target;
+      selectTab(next);
+      requestAnimationFrame(() => {
+        if (!visible.current) return;
+        const element = document.getElementById(target === "speed" ? "probe-url" : `settings-tab-${next}`);
+        element?.scrollIntoView({ block: "center" });
+        element?.focus({ preventScroll: true });
+      });
+    };
+    window.addEventListener("githubsp:settings", jump);
+    return () => window.removeEventListener("githubsp:settings", jump);
+  }, [tab, query]);
   function filterSettings(next: string) {
     if (query !== next) settingsEpoch.current++;
     setQuery(next);
