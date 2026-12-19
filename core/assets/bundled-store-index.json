@@ -1,0 +1,1623 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": 1797683901612,
+  "sourceRepo": "lkuliuying/githubsp-store",
+  "categories": [
+    {
+      "id": "ai",
+      "name": "AI 软件专区",
+      "highlight": true
+    },
+    {
+      "id": "productivity",
+      "name": "办公效率",
+      "highlight": false
+    },
+    {
+      "id": "media",
+      "name": "影音图像",
+      "highlight": false
+    },
+    {
+      "id": "files",
+      "name": "下载与传输",
+      "highlight": false
+    },
+    {
+      "id": "system",
+      "name": "系统增强",
+      "highlight": false
+    },
+    {
+      "id": "network",
+      "name": "网络工具",
+      "highlight": false
+    },
+    {
+      "id": "notes",
+      "name": "笔记与写作",
+      "highlight": false
+    },
+    {
+      "id": "dev",
+      "name": "开发辅助",
+      "highlight": false
+    }
+  ],
+  "collections": [
+    {
+      "id": "ai-starter",
+      "title": "免费开源 AI 神器入门",
+      "description": "从本地聊天、语音输入和截图翻译开始，按电脑配置挑工具。",
+      "badge": "AI 入门",
+      "appIds": [
+        "jan",
+        "handy",
+        "pot",
+        "upscayl",
+        "cherry-studio",
+        "ollama"
+      ]
+    },
+    {
+      "id": "new-pc",
+      "title": "Windows 新机必装开源软件",
+      "description": "先装好文件互传、解压、视频播放和文本编辑工具。",
+      "badge": "装机精选",
+      "appIds": [
+        "localsend",
+        "peazip",
+        "mpc-hc",
+        "notepad-plus-plus",
+        "quicklook"
+      ]
+    },
+    {
+      "id": "creator",
+      "title": "视频与内容创作工具箱",
+      "description": "从录屏、截图和字幕转写到动图制作与视频压缩。",
+      "badge": "创作者",
+      "appIds": [
+        "obs-studio",
+        "sharex",
+        "whisper-desktop",
+        "screen-to-gif",
+        "handbrake"
+      ]
+    },
+    {
+      "id": "desktop",
+      "title": "效率与桌面增强合集",
+      "description": "用快捷键启动软件、预览文件、整理窗口和记录待办。",
+      "badge": "节省时间",
+      "appIds": [
+        "flow-launcher",
+        "quicklook",
+        "powertoys",
+        "joplin",
+        "drawio"
+      ]
+    }
+  ],
+  "apps": [
+    {
+      "id": "cherry-studio",
+      "repository": "CherryHQ/cherry-studio",
+      "name": "Cherry Studio 樱桃工作室",
+      "tagline": "在一个窗口里对比不同 AI 的回答",
+      "summary": "这款免费开源的聊天工具能把多个模型放在一起，方便比较翻译和写作效果。新手可连接本机的 Ollama，使用云端模型通常要填密钥，可能另外收费。",
+      "category": "ai",
+      "tags": [
+        "AI聊天",
+        "多模型",
+        "中文界面",
+        "知识库"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "支持本地模型",
+        "云端按需付费"
+      ],
+      "gpuHint": "optional_gpu",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "Cherry-Studio-{version}-win-x64-setup.exe",
+          "installerArm64": "Cherry-Studio-{version}-win-arm64-setup.exe",
+          "portableX64": "Cherry-Studio-{version}-win-x64-portable.exe",
+          "portableArm64": "Cherry-Studio-{version}-win-arm64-portable.exe"
+        },
+        "executableHint": "Cherry Studio.exe",
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v2.2.8",
+        "publishedAt": 1796894653000,
+        "summaryZh": "内容被过滤时，提示会更具体。打开账户子菜单后按 Esc，只会收起这一层菜单。"
+      },
+      "homepage": "https://www.cherry-ai.com/",
+      "alternativesForKeywords": [
+        "chatbot",
+        "llm-chat",
+        "open-webui"
+      ]
+    },
+    {
+      "id": "jan",
+      "repository": "janhq/jan",
+      "name": "Jan 本地 AI 助手",
+      "tagline": "把聊天模型下载到电脑，断网也能问问题",
+      "summary": "Jan 是免费开源的桌面聊天工具，适合在本机起草邮件、整理思路。按提示下载小模型就能试用，大模型会占用更多内存和磁盘空间。",
+      "category": "ai",
+      "tags": [
+        "本地模型",
+        "AI聊天",
+        "离线问答",
+        "隐私"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "支持本地模型",
+        "需下载模型"
+      ],
+      "gpuHint": "recommended_vram_8g",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "Jan_{version}_x64-setup.exe",
+          "installerArm64": "Jan_{version}_arm64-setup.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v0.8.8",
+        "publishedAt": 1793158314000,
+        "summaryZh": "这次更新修补了安全问题。开启本机接口时，可以指定允许访问的主机。"
+      },
+      "homepage": "https://jan.ai/",
+      "alternativesForKeywords": [
+        "local-llm",
+        "chatbot"
+      ]
+    },
+    {
+      "id": "ollama",
+      "repository": "ollama/ollama",
+      "name": "Ollama 本地模型管理器",
+      "tagline": "下载和运行本地模型，供其他聊天软件使用",
+      "summary": "Ollama 免费开源，可以在本机管理不同大小的语言模型。初次使用要下载模型，搭配图形聊天工具更容易上手，各模型另有自己的许可。",
+      "category": "ai",
+      "tags": [
+        "大模型",
+        "本地运行",
+        "DeepSeek",
+        "AI聊天"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "支持本地模型",
+        "需下载模型"
+      ],
+      "gpuHint": "recommended_vram_8g",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "OllamaSetup.exe",
+          "portableX64": "ollama-windows-amd64.zip"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v0.40.24",
+        "publishedAt": 1797545101000,
+        "summaryZh": "新增对 MolmoWeb2 系列模型的本地支持。可以按电脑配置选用不同大小的版本。"
+      },
+      "homepage": "https://ollama.com/",
+      "alternativesForKeywords": [
+        "llama",
+        "inference",
+        "local-llm"
+      ]
+    },
+    {
+      "id": "handy",
+      "repository": "cjpais/Handy",
+      "name": "Handy 语音输入",
+      "tagline": "按住快捷键说话，把文字填进当前输入框",
+      "summary": "这款免费开源的听写工具适合回消息和写草稿。先下载语音模型，再设置一个顺手的快捷键就能用，本地识别时无需联网。",
+      "category": "ai",
+      "tags": [
+        "语音输入",
+        "听写",
+        "离线",
+        "语音转文字"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "支持本地模型",
+        "快捷键操作"
+      ],
+      "gpuHint": "optional_gpu",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "Handy_{version}_x64-setup.exe",
+          "installerArm64": "Handy_{version}_arm64-setup.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v0.10.3",
+        "publishedAt": 1796658757000,
+        "summaryZh": "加入了 Cohere 2.0 模型。修复了程序首次启动时可能忽略远程控制参数的问题。"
+      },
+      "alternativesForKeywords": [
+        "dictation",
+        "speech-to-text"
+      ]
+    },
+    {
+      "id": "upscayl",
+      "repository": "upscayl/upscayl",
+      "name": "Upscayl 图片放大",
+      "tagline": "把小图放大，改善模糊的边缘和纹理",
+      "summary": "这款免费开源的工具能放大照片和插画，选图后挑一种效果即可。上手简单，但需要兼容 Vulkan 的显卡，生成的细节可能与原图有出入。",
+      "category": "ai",
+      "tags": [
+        "图片放大",
+        "超分辨率",
+        "老照片",
+        "AI修图"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "需兼容显卡"
+      ],
+      "gpuHint": "optional_gpu",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "upscayl-{version}-win.exe",
+          "portableX64": "upscayl-{version}-win.zip"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v2.15.0",
+        "publishedAt": 1735134274000,
+        "summaryZh": "新增高保真放大模型，界面也支持中文等多种语言。新版安装包修正了高保真模型无法工作的问题。"
+      },
+      "homepage": "https://upscayl.org/",
+      "alternativesForKeywords": [
+        "real-esrgan",
+        "super-resolution",
+        "waifu2x"
+      ]
+    },
+    {
+      "id": "pot",
+      "repository": "pot-app/pot-desktop",
+      "name": "Pot 划词翻译",
+      "tagline": "选中文字或截一块屏幕，马上看译文",
+      "summary": "Pot 是免费开源的划词翻译和图片识字工具，适合读外文网页。设置快捷键就能开始，部分在线翻译服务需要自己申请密钥并付费。",
+      "category": "ai",
+      "tags": [
+        "翻译",
+        "OCR",
+        "截图识字",
+        "划词"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "部分服务需密钥"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "pot_{version}_x64-setup.exe",
+          "installerArm64": "pot_{version}_arm64-setup.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "3.0.7",
+        "publishedAt": 1746839641000,
+        "summaryZh": "这次主要更新了 Mac 版的签名和截图功能。发布说明没有列出 Windows 专属变化。"
+      },
+      "alternativesForKeywords": [
+        "ocr",
+        "translate",
+        "translator"
+      ]
+    },
+    {
+      "id": "copytranslator",
+      "repository": "CopyTranslator/CopyTranslator",
+      "name": "CopyTranslator 复制翻译",
+      "tagline": "从外文论文复制一段话，自动整理断行再翻译",
+      "summary": "这款免费开源的阅读助手会监听剪贴板，把复制的外文交给翻译服务。打开监听就能用，部分服务收费，复制私密内容前请先暂停监听。",
+      "category": "ai",
+      "tags": [
+        "论文翻译",
+        "剪贴板",
+        "PDF翻译",
+        "外语阅读"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "部分服务需密钥"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "copytranslator-setup-{version}.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v12.1.0",
+        "publishedAt": 1771852172000,
+        "summaryZh": "增加了 DeepL、腾讯云等翻译选项，也能查更多词典。代理开关设置错误的问题已修复。"
+      }
+    },
+    {
+      "id": "gpt4all",
+      "repository": "nomic-ai/gpt4all",
+      "name": "GPT4All 本地问答",
+      "tagline": "在本机对话，还能围绕自己的文件提问",
+      "summary": "GPT4All 是免费开源的桌面助手，可以把一批文档作为回答问题的参考。先下载模型，再选择文件夹即可使用，接入在线服务可能另外收费。",
+      "category": "ai",
+      "tags": [
+        "本地模型",
+        "文档问答",
+        "AI聊天",
+        "离线"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "支持本地模型",
+        "需下载模型"
+      ],
+      "gpuHint": "optional_gpu",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "gpt4all-installer-win64-{version}.exe",
+          "installerArm64": "gpt4all-installer-win64-arm-{version}.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v3.10.0",
+        "publishedAt": 1740444099000,
+        "summaryZh": "添加模型时，在线服务现在有单独的入口。配置 Groq、OpenAI 和 Mistral 更方便了。"
+      },
+      "alternativesForKeywords": [
+        "rag",
+        "local-chat"
+      ]
+    },
+    {
+      "id": "whisper-desktop",
+      "repository": "Const-me/Whisper",
+      "name": "Whisper Desktop 离线转写",
+      "tagline": "让电脑把录音整理成文字或字幕",
+      "summary": "这款免费开源的 Windows 工具可在本机转写访谈和课程录音。解压后要另行下载并选择模型，还需要兼容的显卡，初次设置需要一点耐心。",
+      "category": "ai",
+      "tags": [
+        "Whisper",
+        "语音转文字",
+        "字幕",
+        "录音转写"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "便携免安装",
+        "需兼容显卡",
+        "需下载模型"
+      ],
+      "gpuHint": "optional_gpu",
+      "installStrategy": {
+        "preferredMode": "portable_zip",
+        "assetPatterns": {
+          "portableX64": "WhisperDesktop.zip"
+        },
+        "executableHint": "WhisperDesktop.exe",
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "1.12.0",
+        "publishedAt": 1690031666000,
+        "summaryZh": "更新了界面和说明中的模型下载地址。用麦克风录音时，识别卡住并丢失音频的情况有所减少。"
+      },
+      "alternativesForKeywords": [
+        "whisper",
+        "transcription",
+        "asr"
+      ]
+    },
+    {
+      "id": "cc-switch",
+      "repository": "farion1231/cc-switch",
+      "name": "CC Switch 编程助手配置工具",
+      "tagline": "给常用 AI 编程助手切换服务和模型",
+      "summary": "CC Switch 免费开源，能集中管理多款编程助手的服务配置。适合已经使用这些工具的人，需要了解密钥和服务地址，模型费用另计。",
+      "category": "ai",
+      "tags": [
+        "AI编程",
+        "Codex",
+        "Claude",
+        "配置切换"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "需自行配置服务"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "CC-Switch-{version}-Windows.msi",
+          "installerArm64": "CC-Switch-{version}-Windows-arm64.msi",
+          "portableX64": "CC-Switch-{version}-Windows-Portable.zip",
+          "portableArm64": "CC-Switch-{version}-Windows-arm64-Portable.zip"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v4.0.58",
+        "publishedAt": 1797605153000,
+        "summaryZh": "Codex 和 Grok Build 可以直接连接 Gemini。请求记录里也能看到模型的思考强度。"
+      }
+    },
+    {
+      "id": "quicklook",
+      "repository": "QL-Win/QuickLook",
+      "name": "QuickLook 空格预览",
+      "tagline": "选中文件按空格，不打开编辑器也能看内容",
+      "summary": "QuickLook 是免费开源的文件预览工具，适合快速挑照片、查文档。在资源管理器里选中文件按空格就能看，再按一次关闭，几乎不用学习。",
+      "category": "productivity",
+      "tags": [
+        "空格预览",
+        "文件预览",
+        "图片",
+        "文档"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "快捷键操作",
+        "便携版可选"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "QuickLook-{version}.msi",
+          "portableX64": "QuickLook-{version}.zip"
+        },
+        "executableHint": "QuickLook.exe",
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "4.6.0",
+        "publishedAt": 1796057296000,
+        "summaryZh": "预览字体时能更自然地跟随深色主题。也能预览 WOFF2 图标字体了。"
+      }
+    },
+    {
+      "id": "flow-launcher",
+      "repository": "Flow-Launcher/Flow.Launcher",
+      "name": "Flow Launcher 快速启动器",
+      "tagline": "按快捷键输入几个字，直接找软件和文件",
+      "summary": "这款免费开源的启动器把程序、文件和网页搜索放在同一个输入框里。用默认快捷键呼出搜索框就能开始，熟悉后再加插件。",
+      "category": "productivity",
+      "tags": [
+        "快速启动",
+        "桌面搜索",
+        "快捷键",
+        "插件"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "快捷键操作",
+        "便携版可选"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "Flow-Launcher-Setup.exe",
+          "portableX64": "Flow-Launcher-Portable.zip"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v2.1.4",
+        "publishedAt": 1789902681000,
+        "summaryZh": "修正了部分电脑上读不到 Firefox 书签的问题。日志里无关紧要的提示也更少了。"
+      },
+      "alternativesForKeywords": [
+        "launcher",
+        "spotlight"
+      ]
+    },
+    {
+      "id": "drawio",
+      "repository": "jgraph/drawio-desktop",
+      "name": "draw.io 流程图",
+      "tagline": "拖动方框和箭头，画出流程图和组织架构图",
+      "summary": "这是免费开源的桌面绘图工具，画好的图可以直接保存在电脑上。新手从模板改文字和连线即可，不用注册账号。",
+      "category": "productivity",
+      "tags": [
+        "流程图",
+        "组织架构",
+        "UML",
+        "画图"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "离线可用"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "draw.io-{version}-windows-installer.exe",
+          "installerArm64": "draw.io-arm64-{version}-windows-arm64-installer.exe",
+          "portableX64": "draw.io-{version}-windows.zip"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v32.8.8",
+        "publishedAt": 1797323132000,
+        "summaryZh": "从命令行打开文件时，即使窗口已经打开也能正确找到相对路径。文件不存在时的提示也更准确。"
+      },
+      "alternativesForKeywords": [
+        "diagram",
+        "flowchart"
+      ]
+    },
+    {
+      "id": "sharex",
+      "repository": "ShareX/ShareX",
+      "name": "ShareX 截图标注",
+      "tagline": "截屏、画箭头、提取文字，一次完成",
+      "summary": "ShareX 免费开源，可以截取指定区域、标注重点并保存图片。基本截图很容易，自动上传等功能需要另行设置，处理私人图片时请检查分享选项。",
+      "category": "media",
+      "tags": [
+        "截图",
+        "标注",
+        "OCR",
+        "录屏"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "快捷键操作"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "ShareX-{version}-setup-x64.exe",
+          "portableX64": "ShareX-{version}-portable-x64.zip"
+        },
+        "executableHint": "ShareX.exe",
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v22.5.0",
+        "publishedAt": 1795717667000,
+        "summaryZh": "截图识字时可以保留原来的段落。开启历史文字搜索后，输入图中的字就能找回截图。"
+      },
+      "homepage": "https://getsharex.com/",
+      "alternativesForKeywords": [
+        "screenshot",
+        "screen-capture"
+      ]
+    },
+    {
+      "id": "screen-to-gif",
+      "repository": "NickeManarin/ScreenToGif",
+      "name": "ScreenToGif 动图录制",
+      "tagline": "录一小段屏幕操作，删掉多余画面再发给别人",
+      "summary": "这款免费开源的工具可以把操作步骤做成 GIF，还能逐帧加字。框选区域后录制即可，上手简单，导出前可以检查有没有录进隐私信息。",
+      "category": "media",
+      "tags": [
+        "GIF",
+        "动图",
+        "录屏",
+        "教程"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "便携免安装"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "ScreenToGif.{version}.Setup.x64.msi",
+          "installerArm64": "ScreenToGif.{version}.Setup.Arm64.msi",
+          "portableX64": "ScreenToGif.{version}.Portable.x64.zip",
+          "portableArm64": "ScreenToGif.{version}.Portable.Arm64.zip"
+        },
+        "executableHint": "ScreenToGif.exe",
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "2.43.2",
+        "publishedAt": 1785261168000,
+        "summaryZh": "修复了搭配新版 FFmpeg 导入和导出视频时的问题。还处理了可能导致内存占用不断增加的情况。"
+      },
+      "alternativesForKeywords": [
+        "gif-recorder"
+      ]
+    },
+    {
+      "id": "handbrake",
+      "repository": "HandBrake/HandBrake",
+      "name": "HandBrake 视频压缩",
+      "tagline": "压小视频体积，转成手机也能播的格式",
+      "summary": "HandBrake 是免费开源的视频转换工具，适合压缩录屏和相机素材。选用现成的设备预设就能开始，调整清晰度和体积需要多试几次。",
+      "category": "media",
+      "tags": [
+        "视频压缩",
+        "转码",
+        "MP4",
+        "格式转换"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "硬件加速"
+      ],
+      "gpuHint": "optional_gpu",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "HandBrake-{version}-x86_64-Win_GUI.exe",
+          "installerArm64": "HandBrake-{version}-arm64-Win_GUI.exe",
+          "portableX64": "HandBrake-{version}-x86_64-Win_GUI.zip"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "1.11.2",
+        "publishedAt": 1780859305000,
+        "summaryZh": "修复了部分无损视频转换任务会崩溃的问题。Windows 版需要安装 .NET 10 桌面运行时。"
+      },
+      "homepage": "https://handbrake.fr/",
+      "alternativesForKeywords": [
+        "ffmpeg",
+        "video-converter"
+      ]
+    },
+    {
+      "id": "mpc-hc",
+      "repository": "clsid2/mpc-hc",
+      "name": "MPC-HC 经典播放器",
+      "tagline": "轻松播放本地电影，切换字幕和配音",
+      "summary": "这款免费开源的播放器适合看本地视频，能选择不同的音轨和字幕。把文件拖进窗口就能播放，常用功能都能从右键菜单找到。",
+      "category": "media",
+      "tags": [
+        "播放器",
+        "字幕",
+        "本地视频",
+        "多音轨"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "离线可用",
+        "便携版可选"
+      ],
+      "gpuHint": "optional_gpu",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "MPC-HC.{version}.x64.exe",
+          "portableX64": "MPC-HC.{version}.x64.zip"
+        },
+        "executableHint": "mpc-hc64.exe",
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "2.8.7",
+        "publishedAt": 1797546906000,
+        "summaryZh": "更新了视频解码和画面显示组件。读取媒体文件信息的组件也一并升级。"
+      }
+    },
+    {
+      "id": "obs-studio",
+      "repository": "obsproject/obs-studio",
+      "name": "OBS Studio 录屏与直播",
+      "tagline": "把屏幕、摄像头和麦克风录进同一段视频",
+      "summary": "OBS 免费开源，适合录课、游戏直播和演示。跟着自动配置向导添加画面来源就能试录，调好多路音量需要一点练习。",
+      "category": "media",
+      "tags": [
+        "直播",
+        "录屏",
+        "游戏录制",
+        "摄像头"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "硬件加速"
+      ],
+      "gpuHint": "optional_gpu",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "OBS-Studio-{version}-Windows-x64-Installer.exe",
+          "portableX64": "OBS-Studio-{version}-Windows-x64.zip",
+          "portableArm64": "OBS-Studio-{version}-Windows-arm64.zip"
+        },
+        "executableHint": "obs64.exe",
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "33.0.3",
+        "publishedAt": 1795313195000,
+        "summaryZh": "修复了上一版在部分老款处理器上崩溃的问题。使用这些处理器的 Windows 用户会直接受益。"
+      },
+      "homepage": "https://obsproject.com/",
+      "alternativesForKeywords": [
+        "screen-recorder",
+        "streaming"
+      ]
+    },
+    {
+      "id": "localsend",
+      "repository": "localsend/localsend",
+      "name": "LocalSend 局域网互传",
+      "tagline": "手机和电脑连上同一网络就能互传文件",
+      "summary": "LocalSend 免费开源，照片和文档可以直接在设备之间传送，无需先上传网盘。两边打开软件，选择对方设备并确认接收即可。",
+      "category": "files",
+      "tags": [
+        "文件传输",
+        "手机互传",
+        "局域网",
+        "跨平台"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "无需账号"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "LocalSend-{version}-windows-x86-64.exe",
+          "portableX64": "LocalSend-{version}-windows-x86-64.zip",
+          "portableArm64": "LocalSend-{version}-windows-arm-64.zip"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v1.19.1",
+        "publishedAt": 1797081729000,
+        "summaryZh": "向收藏设备发送文件时会核对已保存的设备身份。一次导入很多文件时也会显示加载提示。"
+      },
+      "homepage": "https://localsend.org/",
+      "alternativesForKeywords": [
+        "airdrop",
+        "file-transfer"
+      ]
+    },
+    {
+      "id": "gopeed",
+      "repository": "GopeedLab/gopeed",
+      "name": "Gopeed 下载器",
+      "tagline": "把网页链接和种子下载放进同一个队列",
+      "summary": "Gopeed 是免费开源的下载管理工具，支持普通链接、磁力链接和种子文件。粘贴链接再选保存位置就能用，进阶用户还可以添加扩展。",
+      "category": "files",
+      "tags": [
+        "下载器",
+        "磁力链接",
+        "BT",
+        "多线程"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "便携版可选"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "Gopeed-{version}-windows-amd64.exe",
+          "installerArm64": "Gopeed-{version}-windows-arm64.exe",
+          "portableX64": "Gopeed-{version}-windows-amd64-portable.zip",
+          "portableArm64": "Gopeed-{version}-windows-arm64-portable.zip"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v2.0.0",
+        "publishedAt": 1795649908000,
+        "summaryZh": "新增 FTP 等下载方式。还可以按文件后缀把下载内容自动分到不同文件夹。"
+      },
+      "alternativesForKeywords": [
+        "downloader",
+        "torrent"
+      ]
+    },
+    {
+      "id": "motrix",
+      "repository": "agalwood/Motrix",
+      "name": "Motrix 下载管理器",
+      "tagline": "批量添加下载任务，给文件统一编号",
+      "summary": "Motrix 免费开源，可管理普通链接、磁力链接和种子下载。新手粘贴链接即可建任务，下载一组资料时可以先检查文件名。",
+      "category": "files",
+      "tags": [
+        "下载管理",
+        "批量下载",
+        "磁力链接",
+        "BT"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "批量操作"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "Motrix-Setup-{version}.exe",
+          "installerArm64": "Motrix-Setup-{version}-arm64.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v2.7.1",
+        "publishedAt": 1797663809000,
+        "summaryZh": "单个链接可以直接改文件名。批量下载支持按顺序编号，还能先预览改名结果。"
+      }
+    },
+    {
+      "id": "peazip",
+      "repository": "peazip/PeaZip",
+      "name": "PeaZip 压缩解压",
+      "tagline": "解开常见压缩包，把大文件拆成几份",
+      "summary": "PeaZip 是免费开源的压缩工具，能解开 RAR、ZIP 等格式，也能创建加密压缩包。日常解压从右键菜单开始就行，分卷和加密需要多选几个参数。",
+      "category": "files",
+      "tags": [
+        "解压缩",
+        "ZIP",
+        "RAR",
+        "分卷"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "便携版可选"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "peazip-{version}.WIN64.exe",
+          "portableX64": "peazip_portable-{version}.WIN64.zip"
+        },
+        "executableHint": "peazip.exe",
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "11.5.0",
+        "publishedAt": 1796458464000,
+        "summaryZh": "侧栏里的书签、文件系统和历史记录可以分开隐藏。只保留常用入口，找文件更方便。"
+      },
+      "alternativesForKeywords": [
+        "archiver",
+        "unzip"
+      ]
+    },
+    {
+      "id": "syncthing",
+      "repository": "syncthing/syncthing",
+      "name": "Syncthing 文件夹同步",
+      "tagline": "让两台电脑上的工作文件夹保持一致",
+      "summary": "Syncthing 免费开源，可让自己的设备直接同步文件。首次要配对设备并指定共享文件夹，设置稍多，删除也可能同步，请另做备份。",
+      "category": "files",
+      "tags": [
+        "文件同步",
+        "多设备",
+        "局域网",
+        "文件夹"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "便携免安装",
+        "自行配对"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "portable_zip",
+        "assetPatterns": {
+          "portableX64": "syncthing-windows-amd64-{version}.zip",
+          "portableArm64": "syncthing-windows-arm64-{version}.zip"
+        },
+        "executableHint": "syncthing.exe",
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v2.2.0",
+        "publishedAt": 1796725053000,
+        "summaryZh": "修复了同步设备之间的数据隔离问题。此前受信任设备可能读到原本发往其他文件夹的部分数据。"
+      },
+      "alternativesForKeywords": [
+        "file-sync"
+      ]
+    },
+    {
+      "id": "powertoys",
+      "repository": "microsoft/PowerToys",
+      "name": "Microsoft PowerToys 微软工具箱",
+      "tagline": "给 Windows 加上窗口分区、取色和批量改名",
+      "summary": "微软这套免费开源工具能整理多窗口桌面，也能从屏幕取色、批量重命名文件。每个工具都能单独开启，新手先选一两项就好。",
+      "category": "system",
+      "tags": [
+        "微软",
+        "窗口分区",
+        "取色器",
+        "批量改名"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "按需启用"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "PowerToysUserSetup-*-x64.exe",
+          "installerArm64": "PowerToysUserSetup-*-arm64.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v0.102.3290",
+        "publishedAt": 1796101157000,
+        "summaryZh": "改进了升级过程，修正了跨电脑控制时的地址映射和剪贴板传文件问题。生成的诊断报告也更适合分享。"
+      },
+      "alternativesForKeywords": [
+        "fancyzones",
+        "window-manager"
+      ]
+    },
+    {
+      "id": "rufus",
+      "repository": "pbatard/rufus",
+      "name": "Rufus 启动盘制作",
+      "tagline": "把系统镜像写入 U 盘，制作安装盘",
+      "summary": "Rufus 是免费开源的启动盘制作工具，可以把 ISO 文件写到 U 盘。操作步骤不多，但写入会清空目标盘，开始前务必核对盘符并备份。",
+      "category": "system",
+      "tags": [
+        "启动盘",
+        "U盘",
+        "系统安装",
+        "ISO"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "便携免安装",
+        "写入会清盘"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "portable_exe",
+        "assetPatterns": {
+          "portableX64": "rufus-{version}p.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v4.16",
+        "publishedAt": 1794920566000,
+        "summaryZh": "绕开了部分主板固件读取 NTFS 时的问题。更多电脑能在启动时正常校验安装介质。"
+      },
+      "homepage": "https://rufus.ie/",
+      "alternativesForKeywords": [
+        "bootable-usb"
+      ]
+    },
+    {
+      "id": "unigetui",
+      "repository": "Devolutions/UniGetUI",
+      "name": "UniGetUI 软件更新管理",
+      "tagline": "一次查看电脑里有哪些软件可以升级",
+      "summary": "这款免费开源工具把多个软件源的搜索和更新放到同一张列表里。勾选项目即可操作，首次使用建议先核对来源和版本，个别安装会请求管理员权限。",
+      "category": "system",
+      "tags": [
+        "软件更新",
+        "批量安装",
+        "winget",
+        "软件管理"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "批量操作"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "UniGetUI.Installer.x64.exe",
+          "installerArm64": "UniGetUI.Installer.arm64.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v2027.1.0",
+        "publishedAt": 1796846276000,
+        "summaryZh": "新增 Microsoft Store 和 Python 工具管理等来源。软件更新被占用阻止时，可以看到是哪个程序在占用。"
+      }
+    },
+    {
+      "id": "bleachbit",
+      "repository": "bleachbit/bleachbit",
+      "name": "BleachBit 磁盘清理",
+      "tagline": "先预览缓存占用，再决定删哪些文件",
+      "summary": "BleachBit 免费开源，可以清理浏览器缓存和系统临时文件。勾选项目后先看预览并不难，删除前要检查登录记录和个人数据是否也被选中。",
+      "category": "system",
+      "tags": [
+        "磁盘清理",
+        "缓存",
+        "临时文件",
+        "空间"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "支持预览",
+        "便携版可选"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "BleachBit-{version}-setup.exe",
+          "portableX64": "BleachBit-{version}-portable.zip"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v6.0.6",
+        "publishedAt": 1792629843000,
+        "summaryZh": "清理速度有所提升，新增针对 Helium 和 Docker 的清理项目。Chrome 等浏览器可清理的内容也更多了。"
+      }
+    },
+    {
+      "id": "rustdesk",
+      "repository": "rustdesk/rustdesk",
+      "name": "RustDesk 远程桌面",
+      "tagline": "远程看到另一台电脑的屏幕，帮家人处理问题",
+      "summary": "RustDesk 是免费开源的远程协助软件，另有付费服务。双方确认连接就能开始，操作简单，只向信任的人授权控制。",
+      "category": "network",
+      "tags": [
+        "远程桌面",
+        "远程协助",
+        "跨平台"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "便携免安装"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "rustdesk-{version}-x86_64.msi",
+          "installerArm64": "rustdesk-{version}-aarch64.msi",
+          "portableX64": "rustdesk-{version}-x86_64.exe",
+          "portableArm64": "rustdesk-{version}-aarch64.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "1.5.5",
+        "publishedAt": 1796730002000,
+        "summaryZh": "修正了 Windows 剪贴板仅传文件的设置。切换远程连接时，下拉菜单里能看到会话名称。"
+      },
+      "homepage": "https://rustdesk.com/",
+      "alternativesForKeywords": [
+        "remote-desktop",
+        "vnc"
+      ]
+    },
+    {
+      "id": "netbird",
+      "repository": "netbirdio/netbird",
+      "name": "NetBird 设备组网",
+      "tagline": "让不同地点的设备像在同一间办公室里联网",
+      "summary": "NetBird 是免费开源的组网工具，能让获准的设备访问内部服务，托管方案另有收费档位。首次需登录并将设备加入网络，配置访问范围需要一些网络知识。",
+      "category": "network",
+      "tags": [
+        "异地组网",
+        "VPN",
+        "远程办公",
+        "内网"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "需配置网络",
+        "支持自建"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "netbird_installer_{version}_windows_amd64.exe",
+          "installerArm64": "netbird_installer_{version}_windows_arm64.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v0.85.2",
+        "publishedAt": 1797531185000,
+        "summaryZh": "新增保留上游域名解析服务器顺序的选项。需要优先使用特定服务器时可以由管理员设置。"
+      }
+    },
+    {
+      "id": "clash-verge",
+      "repository": "clash-verge-rev/clash-verge-rev",
+      "name": "Clash Verge Rev 网络代理管理",
+      "tagline": "用图形界面切换代理配置，查看连接状态",
+      "summary": "这款免费开源客户端可管理已有的网络代理规则。需要自己准备可信配置，软件不提供线路，初次使用需要了解代理设置。",
+      "category": "network",
+      "tags": [
+        "网络代理",
+        "连接管理",
+        "规则",
+        "订阅"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "需自备配置"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "Clash.Verge_{version}_x64-setup.exe",
+          "installerArm64": "Clash.Verge_{version}_arm64-setup.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v2.6.0",
+        "publishedAt": 1797328984000,
+        "summaryZh": "修复了连续编辑规则时条目重复或错位的问题。切换订阅后立刻离开页面，最后的选择也能正确生效。"
+      }
+    },
+    {
+      "id": "v2rayn",
+      "repository": "2dust/v2rayN",
+      "name": "v2rayN 网络配置工具",
+      "tagline": "集中管理多份代理配置和连接日志",
+      "summary": "v2rayN 免费开源，能把已有代理服务的连接设置保存在同一处。解压后还要导入可信配置并核对运行组件，适合有一定网络基础的人。",
+      "category": "network",
+      "tags": [
+        "代理客户端",
+        "网络配置",
+        "连接日志"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "便携免安装",
+        "需自备配置"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "portable_zip",
+        "assetPatterns": {
+          "portableX64": "v2rayN-windows-64.zip",
+          "portableArm64": "v2rayN-windows-arm64.zip"
+        },
+        "executableHint": "v2rayN.exe",
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "7.25.6",
+        "publishedAt": 1791698398000,
+        "summaryZh": "增加了通过代理检查更新的选项。日志和临时文件默认保留七天后自动清理。"
+      }
+    },
+    {
+      "id": "siyuan",
+      "repository": "siyuan-note/siyuan",
+      "name": "思源笔记 SiYuan",
+      "tagline": "用双向链接把读书笔记和项目资料串起来",
+      "summary": "思源是免费开源的本地笔记软件，官方云同步等服务另行收费。新手可以像写普通文档一样开始，再学习如何引用其他笔记里的段落。",
+      "category": "notes",
+      "tags": [
+        "双链笔记",
+        "知识库",
+        "写作",
+        "闪卡"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "本地优先"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "siyuan-{version}-win.exe",
+          "installerArm64": "siyuan-{version}-win-arm64.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v3.9.0",
+        "publishedAt": 1796871168000,
+        "summaryZh": "文档历史可以对比上一版的改动。旧闪卡会自动迁移并保留学习进度，多台设备要一起升级。"
+      },
+      "alternativesForKeywords": [
+        "knowledge-base",
+        "obsidian"
+      ]
+    },
+    {
+      "id": "logseq",
+      "repository": "logseq/logseq",
+      "name": "Logseq 大纲笔记",
+      "tagline": "每天记几条想法，靠链接找回相关内容",
+      "summary": "这款免费开源的大纲笔记工具能整理日记、任务和相互关联的知识点。写清单很容易，熟悉双向链接和查询则需要一些练习。",
+      "category": "notes",
+      "tags": [
+        "大纲笔记",
+        "双向链接",
+        "日记",
+        "待办"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "大纲编辑",
+        "本地笔记"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "Logseq-win-x64-{version}-nsis.exe",
+          "portableX64": "Logseq-win-x64-{version}.zip"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "2.0.4",
+        "publishedAt": 1796396643000,
+        "summaryZh": "这个版本仍标注为测试阶段，大型知识库的下载更快了。自建服务的用户也能创建接口访问令牌。"
+      }
+    },
+    {
+      "id": "koodo-reader",
+      "repository": "koodo-reader/koodo-reader",
+      "name": "Koodo Reader 电子书阅读器",
+      "tagline": "把散落的电子书放上书架，边看边做笔记",
+      "summary": "这款免费开源的桌面阅读器支持 EPUB、PDF 等格式，可以标记段落并写批注。把书导入书架即可阅读，部分云服务另收费。",
+      "category": "notes",
+      "tags": [
+        "电子书",
+        "EPUB",
+        "阅读器",
+        "读书笔记"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "便携版可选"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "Koodo-Reader-{version}-x64.exe",
+          "installerArm64": "Koodo-Reader-{version}-arm64.exe",
+          "portableX64": "Koodo-Reader-{version}-x64-Portable.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v2.4.9",
+        "publishedAt": 1795835893000,
+        "summaryZh": "现在能按书名和时间查看阅读统计。笔记也可以用 Markdown 或 HTML 格式编写。"
+      },
+      "alternativesForKeywords": [
+        "epub-reader",
+        "ebook"
+      ]
+    },
+    {
+      "id": "zettlr",
+      "repository": "Zettlr/Zettlr",
+      "name": "Zettlr 长文写作",
+      "tagline": "用纯文本写论文，把章节和参考文献整理好",
+      "summary": "Zettlr 是免费开源的 Markdown 写作工具，适合长文章和学术写作。基础排版容易学，管理引用和导出论文则要花些时间设置。",
+      "category": "notes",
+      "tags": [
+        "Markdown",
+        "论文",
+        "写作",
+        "参考文献"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "本地文件",
+        "支持文献引用"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "Zettlr-{version}-x64.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v4.11.1",
+        "publishedAt": 1797012387000,
+        "summaryZh": "这是一次重要的安全修补，涉及嵌入网页的显示功能。上游建议尽快更新。"
+      },
+      "alternativesForKeywords": [
+        "markdown-editor"
+      ]
+    },
+    {
+      "id": "joplin",
+      "repository": "laurent22/joplin",
+      "name": "Joplin 笔记与待办",
+      "tagline": "把清单、图片和长笔记放进分层笔记本",
+      "summary": "Joplin 免费开源，断网也能写笔记、管理附件和待办事项。新建笔记本就能开始，跨设备同步要另配服务，官方云服务收费。",
+      "category": "notes",
+      "tags": [
+        "笔记",
+        "待办",
+        "Markdown",
+        "离线"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "离线可用",
+        "便携版可选"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "Joplin-Setup-{version}.exe",
+          "portableX64": "JoplinPortable.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v3.7.24",
+        "publishedAt": 1795108816000,
+        "summaryZh": "新增直接接入 OpenAI 的选项，支持新版对话接口。也调整了应用生成授权标识的方式。"
+      },
+      "homepage": "https://joplinapp.org/",
+      "alternativesForKeywords": [
+        "note-taking",
+        "evernote"
+      ]
+    },
+    {
+      "id": "notepad-plus-plus",
+      "repository": "notepad-plus-plus/notepad-plus-plus",
+      "name": "Notepad++ 文本编辑器",
+      "tagline": "开多个标签看日志，在一批文件里查找文字",
+      "summary": "Notepad++ 是免费开源的文本编辑器，适合改配置、看代码和整理清单。普通编辑和记事本一样直观，批量替换前可以先查找确认范围。",
+      "category": "dev",
+      "tags": [
+        "文本编辑",
+        "记事本",
+        "日志",
+        "代码"
+      ],
+      "featured": true,
+      "beginnerBadges": [
+        "免费开源",
+        "中文界面",
+        "便携版可选"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "npp.{version}.Installer.x64.exe",
+          "installerArm64": "npp.{version}.Installer.arm64.exe",
+          "portableX64": "npp.{version}.portable.x64.zip",
+          "portableArm64": "npp.{version}.portable.arm64.zip"
+        },
+        "executableHint": "notepad++.exe",
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v8.9.9.1",
+        "publishedAt": 1794446546000,
+        "summaryZh": "查找窗口新增高亮所有匹配项的功能。还修复了部分情况下粘贴和保存文件失败的问题。"
+      },
+      "homepage": "https://notepad-plus-plus.org/",
+      "alternativesForKeywords": [
+        "text-editor"
+      ]
+    },
+    {
+      "id": "vscodium",
+      "repository": "VSCodium/vscodium",
+      "name": "VSCodium 代码编辑器",
+      "tagline": "用熟悉的 VS Code 界面写代码、看项目",
+      "summary": "VSCodium 是基于 VS Code 开源代码构建的免费编辑器。打开文件夹就能编辑代码，运行和调试还需配置开发环境，扩展来源也有所不同。",
+      "category": "dev",
+      "tags": [
+        "代码编辑器",
+        "VSCode",
+        "编程",
+        "插件"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "开源构建",
+        "便携版可选"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "VSCodiumUserSetup-x64-{version}.exe",
+          "installerArm64": "VSCodiumUserSetup-arm64-{version}.exe",
+          "portableX64": "VSCodium-win32-x64-{version}.zip",
+          "portableArm64": "VSCodium-win32-arm64-{version}.zip"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "1.143.17232",
+        "publishedAt": 1793177671000,
+        "summaryZh": "编辑器基础代码更新到 VS Code 1.143.1。还修正了构建时引用已移除设置的问题。"
+      },
+      "homepage": "https://vscodium.com/",
+      "alternativesForKeywords": [
+        "vscode",
+        "code-editor"
+      ]
+    },
+    {
+      "id": "bruno",
+      "repository": "usebruno/bruno",
+      "name": "Bruno 接口调试",
+      "tagline": "发送测试请求，把接口示例保存在项目文件夹里",
+      "summary": "Bruno 的开源版免费，可以在本机整理和测试接口，部分高级功能收费。填写地址就能试发请求，理解参数和返回结果需要一点开发基础。",
+      "category": "dev",
+      "tags": [
+        "API",
+        "接口调试",
+        "HTTP",
+        "Postman"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "本地文件",
+        "支持离线编辑"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "bruno_{version}_x64_win.exe",
+          "installerArm64": "bruno_{version}_arm64_win.exe"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v4.4.0",
+        "publishedAt": 1795541869000,
+        "summaryZh": "导出 YAML 文件时可以选择保存位置。也改进了对 gRPC 接口地址的识别。"
+      },
+      "alternativesForKeywords": [
+        "api-client",
+        "rest-client"
+      ]
+    },
+    {
+      "id": "git-extensions",
+      "repository": "gitextensions/gitextensions",
+      "name": "Git Extensions 版本管理",
+      "tagline": "用分支图看清代码改动和合并记录",
+      "summary": "这款免费开源的 Git 图形工具可以查看历史、比较文件并提交改动。基本操作能用鼠标完成，处理分支冲突仍需要了解 Git。",
+      "category": "dev",
+      "tags": [
+        "Git",
+        "版本管理",
+        "分支",
+        "代码对比"
+      ],
+      "featured": false,
+      "beginnerBadges": [
+        "免费开源",
+        "图形界面",
+        "需安装运行时"
+      ],
+      "gpuHint": "none",
+      "installStrategy": {
+        "preferredMode": "installer",
+        "assetPatterns": {
+          "installerX64": "GitExtensions-x64-{version}*.msi",
+          "installerArm64": "GitExtensions-arm64-{version}*.msi",
+          "portableX64": "GitExtensions-Portable-x64-{version}*.zip",
+          "portableArm64": "GitExtensions-Portable-arm64-{version}*.zip"
+        },
+        "smartScreenTip": true
+      },
+      "latestSnapshot": {
+        "tag": "v7.2.1",
+        "publishedAt": 1787084917000,
+        "summaryZh": "修复了问题反馈工具的多处错误，并更新了翻译。需要 .NET 10 桌面运行时，上游提示此版与 Git 2.56 不兼容。"
+      },
+      "alternativesForKeywords": [
+        "git-gui",
+        "git-client"
+      ]
+    }
+  ]
+}
