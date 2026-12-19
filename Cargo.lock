@@ -1412,7 +1412,9 @@ dependencies = [
 name = "githubsp-core"
 version = "0.5.2"
 dependencies = [
+ "crc32fast",
  "dunce",
+ "flate2",
  "futures-util",
  "httpdate",
  "percent-encoding",
@@ -1445,6 +1447,7 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "tokio",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

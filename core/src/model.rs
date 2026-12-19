@@ -290,7 +290,45 @@ pub struct RouteReport {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct StoreSettings {
+    pub catalog_url: String,
+    pub install_root: Option<PathBuf>,
+    pub create_desktop_shortcut: bool,
+    pub create_start_menu_shortcut: bool,
+    pub default_start_view: String,
+}
+
+impl Default for StoreSettings {
+    fn default() -> Self {
+        Self {
+            catalog_url:
+                "https://raw.githubusercontent.com/lkuliuying/githubsp-store/main/index.json".into(),
+            install_root: None,
+            create_desktop_shortcut: true,
+            create_start_menu_shortcut: true,
+            default_start_view: String::new(),
+        }
+    }
+}
+
+impl StoreSettings {
+    pub fn validate(&self) -> crate::error::Result<()> {
+        crate::store_catalog::validate_catalog_url(&self.catalog_url)?;
+        if !matches!(self.default_start_view.as_str(), "" | "store" | "queue") {
+            return Err(crate::error::DownloadError::new(
+                crate::error::ErrorKind::InvalidInput,
+                "商店启动页面无效",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    #[serde(default)]
+    pub store: StoreSettings,
     pub limit_kib: u32,
     pub close_to_tray: bool,
     pub auto_check: bool,
@@ -350,6 +388,7 @@ impl Default for Settings {
             auto_match_platform: true,
             clipboard_detect: true,
             network: Default::default(),
+            store: Default::default(),
             agent: Default::default(),
             connections: crate::engine::DEFAULT_CONNECTIONS,
             max_concurrent_downloads: 1,

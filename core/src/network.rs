@@ -316,14 +316,26 @@ impl Network {
             !is_single_file_checksum(asset.name.as_deref().unwrap_or_default(), filename)
         });
         for candidate in candidates {
-            if let Some(hash) = self.read_checksum(candidate, filename).await {
+            if let Some(hash) = self
+                .read_checksum(
+                    &candidate.browser_download_url,
+                    candidate.name.as_deref()?,
+                    filename,
+                )
+                .await
+            {
                 return Some(hash);
             }
         }
         None
     }
-    async fn read_checksum(&self, candidate: &AssetMetadata, filename: &str) -> Option<String> {
-        let url = Url::parse(&candidate.browser_download_url).ok()?;
+    pub(crate) async fn read_checksum(
+        &self,
+        address: &str,
+        name: &str,
+        filename: &str,
+    ) -> Option<String> {
+        let url = Url::parse(address).ok()?;
         // 仅从 GitHub 官方地址拉取校验和，不走镜像。
         if url.scheme() != "https" || url.host_str() != Some("github.com") {
             return None;
@@ -357,10 +369,7 @@ impl Network {
             bytes.extend_from_slice(&chunk);
         }
         let text = String::from_utf8(bytes).ok()?;
-        let single_target = candidate
-            .name
-            .as_deref()
-            .is_some_and(|name| is_single_file_checksum(name, filename));
+        let single_target = is_single_file_checksum(name, filename);
         parse_checksum_file(&text, filename, single_target)
     }
 
@@ -493,8 +502,8 @@ struct AssetMetadata {
     digest: Option<String>,
 }
 
-const MAX_CHECKSUM_BYTES: u64 = 512 * 1024;
-fn is_single_file_checksum(asset_name: &str, target: &str) -> bool {
+pub(crate) const MAX_CHECKSUM_BYTES: u64 = 512 * 1024;
+pub(crate) fn is_single_file_checksum(asset_name: &str, target: &str) -> bool {
     let lower = asset_name.to_ascii_lowercase();
     let target_lower = target.to_ascii_lowercase();
     lower == format!("{target_lower}.sha256.txt")
@@ -502,7 +511,7 @@ fn is_single_file_checksum(asset_name: &str, target: &str) -> bool {
         || lower == format!("{target_lower}.sha256sum")
 }
 
-fn is_checksum_asset(asset_name: &str, target: &str) -> bool {
+pub(crate) fn is_checksum_asset(asset_name: &str, target: &str) -> bool {
     if is_single_file_checksum(asset_name, target) {
         return true;
     }
@@ -517,11 +526,10 @@ fn is_checksum_asset(asset_name: &str, target: &str) -> bool {
         )
 }
 
-pub(crate) fn parse_checksum_file(
-    text: &str,
-    filename: &str,
-    single_target: bool,
-) -> Option<String> {
+pub fn parse_checksum_file(text: &str, filename: &str, single_target: bool) -> Option<String> {
+    if text.len() > MAX_CHECKSUM_BYTES as usize {
+        return None;
+    }
     let is_sha256 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
     for line in text.trim_start_matches('\u{feff}').lines() {
         let line = line.trim();
@@ -622,6 +630,43 @@ pub fn strong_etag(response: &Response) -> Option<String> {
         .and_then(|value| value.to_str().ok())
         .filter(|value| value.starts_with('"') && value.ends_with('"') && value.len() >= 2)
         .map(str::to_owned)
+}
+
+pub(crate) async fn read_catalog_body(
+    response: &mut Response,
+    limit: usize,
+    oversized: &str,
+) -> Result<Vec<u8>> {
+    use std::io::Read;
+
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(protocol(oversized));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > limit - body.len() {
+            return Err(protocol(oversized));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let gzip = response
+        .headers()
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .flat_map(|v| v.as_bytes().split(|&b| b == b','))
+        .any(|coding| coding.trim_ascii().eq_ignore_ascii_case(b"gzip"));
+    if !gzip {
+        return Ok(body);
+    }
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(body.as_slice())
+        .take(limit as u64 + 1)
+        .read_to_end(&mut decoded)
+        .map_err(|_| protocol("响应的 gzip 数据损坏，解压失败"))?;
+    if decoded.len() > limit {
+        return Err(protocol(oversized));
+    }
+    Ok(decoded)
 }
 
 pub fn check_encoding(response: &Response) -> Result<()> {

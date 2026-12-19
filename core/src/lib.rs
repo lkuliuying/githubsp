@@ -5,6 +5,7 @@ pub mod engine;
 pub mod error;
 pub mod files;
 pub mod history;
+pub mod installer;
 pub mod intake;
 pub mod library;
 pub mod limiter;
@@ -22,9 +23,11 @@ pub mod selection;
 pub mod software;
 pub mod source;
 pub mod store;
+pub mod store_catalog;
 pub mod update_center;
 pub mod updates;
 pub mod watchlist;
+pub mod zip_extract;
 
 #[cfg(test)]
 mod tests;

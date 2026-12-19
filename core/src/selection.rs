@@ -139,6 +139,15 @@ pub fn recommend(
 }
 
 fn mismatch(name: &str, preference: &AssetPreference) -> Option<String> {
+    distribution_mismatch(name, preference, false)
+}
+
+// 商店规则能补充缺失的平台和架构信息，但不能覆盖相反的文件名标记。
+pub(crate) fn distribution_mismatch(
+    name: &str,
+    preference: &AssetPreference,
+    catalog_pattern: bool,
+) -> Option<String> {
     let n = name.to_ascii_lowercase();
     let tokens: Vec<_> = n.split(['-', '_', '.', ' ']).collect();
     if tokens.iter().any(|token| {
@@ -170,7 +179,9 @@ fn mismatch(name: &str, preference: &AssetPreference) -> Option<String> {
         .into_iter()
         .filter_map(|(matched, value)| matched.then_some(value))
         .collect();
-    if preference.platform != "any" && (platforms.len() != 1 || platforms[0] != preference.platform)
+    if preference.platform != "any"
+        && (!catalog_pattern || !platforms.is_empty())
+        && (platforms.len() != 1 || platforms[0] != preference.platform)
     {
         return Some(
             if platforms.is_empty() {
@@ -196,6 +207,7 @@ fn mismatch(name: &str, preference: &AssetPreference) -> Option<String> {
     let universal = tokens.contains(&"universal") && architectures.is_empty();
     if preference.architecture != "any"
         && !universal
+        && (!catalog_pattern || !architectures.is_empty())
         && (architectures.len() != 1 || architectures[0] != preference.architecture)
     {
         return Some(
@@ -206,6 +218,9 @@ fn mismatch(name: &str, preference: &AssetPreference) -> Option<String> {
             }
             .into(),
         );
+    }
+    if catalog_pattern {
+        return None;
     }
     let archive = [
         ".zip", ".7z", ".rar", ".tar.gz", ".tgz", ".tar.xz", ".tar.zst", ".tar.bz2",
@@ -234,6 +249,20 @@ fn mismatch(name: &str, preference: &AssetPreference) -> Option<String> {
         return Some("安装版/便携版偏好不匹配".into());
     }
     None
+}
+
+pub(crate) fn add_ai_hints(lower_name: &str, hints: &mut Vec<String>) {
+    for (marker, label) in [
+        ("cuda", "英伟达 CUDA 加速"),
+        ("directml", "DirectML 显卡加速"),
+        ("rocm", "AMD ROCm 加速"),
+        ("vulkan", "Vulkan 显卡加速"),
+        ("cpu", "CPU 处理器版"),
+    ] {
+        if lower_name.contains(marker) {
+            hints.push(label.into())
+        }
+    }
 }
 
 pub fn matches_pattern(pattern: &str, name: &str) -> bool {

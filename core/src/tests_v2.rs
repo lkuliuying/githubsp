@@ -237,6 +237,14 @@ async fn shared_rate_limit_and_interruptible_wait() {
         .unwrap();
 }
 
+pub(crate) fn gzip(body: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(body).unwrap();
+    encoder.finish().unwrap()
+}
+
 struct ApiFixture {
     network: crate::network::Network,
     calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -267,6 +275,19 @@ impl ApiFixture {
         status: u16,
         response_body: impl Fn(&str) -> serde_json::Value + Send + 'static,
     ) -> Self {
+        Self::with_http(move |request| {
+            (
+                status,
+                "identity",
+                response_body(request).to_string().into_bytes(),
+            )
+        })
+        .await
+    }
+
+    async fn with_http(
+        respond: impl Fn(&str) -> (u16, &'static str, Vec<u8>) + Send + 'static,
+    ) -> Self {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -278,7 +299,7 @@ impl ApiFixture {
                 let count = socket.read(&mut bytes).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&bytes[..count]).into_owned();
                 log.lock().unwrap().push(request.clone());
-                let body = response_body(&request);
+                let (status, encoding, body) = respond(&request);
                 let etag_match = request
                     .to_ascii_lowercase()
                     .contains("if-none-match: \"release-v1\"");
@@ -289,11 +310,7 @@ impl ApiFixture {
                 } else {
                     status
                 };
-                let body = if effective == 304 {
-                    String::new()
-                } else {
-                    body.to_string()
-                };
+                let body = if effective == 304 { Vec::new() } else { body };
                 let extra = if effective == 403 {
                     "X-RateLimit-Remaining: 4999\r\nX-RateLimit-Reset: 4070908800\r\n"
                 } else if status == 429 {
@@ -301,8 +318,9 @@ impl ApiFixture {
                 } else {
                     "ETag: \"release-v1\"\r\n"
                 };
-                let response = format!("HTTP/1.1 {effective} Result\r\nContent-Length: {}\r\nContent-Type: application/json\r\n{extra}Connection: close\r\n\r\n{body}", body.len());
+                let response = format!("HTTP/1.1 {effective} Result\r\nContent-Length: {}\r\nContent-Encoding: {encoding}\r\nContent-Type: application/json\r\n{extra}Connection: close\r\n\r\n", body.len());
                 let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
             }
         });
         let network = crate::network::Network {
@@ -326,6 +344,66 @@ impl ApiFixture {
     }
 }
 
+const RELEASE: &str = r#"{"id":1,"tag_name":"v1","html_url":"https://github.com/test/repo/releases/tag/v1","assets":[]}"#;
+
+#[tokio::test]
+async fn catalog_reads_gzip_release_list() {
+    let fixture = ApiFixture::with_http(|_| {
+        (
+            200,
+            "identity, GZip",
+            gzip(format!("[{RELEASE}]").as_bytes()),
+        )
+    })
+    .await;
+    let catalog = crate::catalog::Catalog::new(fixture.network.clone());
+    let page = catalog.browse("test/repo", 1, false).await.unwrap();
+    assert_eq!(page.releases[0].tag, "v1");
+    assert!(!page.has_more);
+    assert!(fixture.calls.lock().unwrap()[0]
+        .to_ascii_lowercase()
+        .contains("accept-encoding: gzip\r\n"));
+}
+
+#[tokio::test]
+async fn catalog_rejects_oversized_and_corrupt_gzip_without_fallback() {
+    let mut oversized = b"[]".to_vec();
+    oversized.resize(8 * 1024 * 1024 + 1, b' ');
+    for (bytes, message) in [(gzip(&oversized), "过大"), (vec![1, 2, 3], "解压失败")] {
+        let fixture = ApiFixture::with_http(move |_| (200, "gzip", bytes.clone())).await;
+        let catalog = crate::catalog::Catalog::new(fixture.network.clone());
+        let error = catalog.browse("test/repo", 1, false).await.unwrap_err();
+        assert_eq!(error.kind, crate::error::ErrorKind::Protocol);
+        assert!(error.message.contains(message));
+        assert_eq!(fixture.calls.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn catalog_only_falls_back_on_first_stable_page_network_error() {
+    let fixture = ApiFixture::with_http(|request| {
+        if request.starts_with("GET /repos/test/repo/releases/latest ") {
+            (200, "gzip", gzip(RELEASE.as_bytes()))
+        } else {
+            (504, "identity", Vec::new())
+        }
+    })
+    .await;
+    let catalog = crate::catalog::Catalog::new(fixture.network.clone());
+    let page = catalog.browse("test/repo", 1, false).await.unwrap();
+    assert_eq!(page.releases[0].tag, "v1");
+    assert_eq!(page.page, 0);
+    assert!(page.has_more);
+    for (page, pre) in [(1, true), (2, false)] {
+        let error = catalog.browse("test/repo", page, pre).await.unwrap_err();
+        assert_eq!(error.kind, crate::error::ErrorKind::Network);
+    }
+    let calls = fixture.calls.lock().unwrap();
+    assert_eq!(calls.len(), 4);
+    assert!(calls[0].contains("/releases?per_page=10&page=1 "));
+    assert!(calls[1].contains("/releases/latest "));
+}
+
 #[tokio::test]
 async fn official_catalog_pagination_latest_cache_and_rate_limit() {
     let fixture = ApiFixture::new(200).await;
@@ -338,7 +416,7 @@ async fn official_catalog_pagination_latest_cache_and_rate_limit() {
         a.unwrap().releases[0].assets[0].hints,
         ["Windows", "x64", "安装包"]
     );
-    b.unwrap();
+    assert!(b.unwrap().has_more);
     assert_eq!(fixture.calls.lock().unwrap().len(), 1);
     let (url, asset) = catalog
         .resolve("https://github.com/test/repo/releases/latest/download/app-x64.exe")

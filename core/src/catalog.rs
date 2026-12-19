@@ -1,7 +1,7 @@
 use crate::{
     error::{DownloadError, ErrorKind, Result},
     model::{now_ms, ApiStatus},
-    network::{Network, SharedNetwork},
+    network::{read_catalog_body, Network, SharedNetwork},
     source::{parse_release_url, parse_resource, Resource},
 };
 use reqwest::{header, StatusCode};
@@ -246,6 +246,7 @@ impl Catalog {
             network
                 .client
                 .get(url.clone())
+                .header(header::ACCEPT_ENCODING, "gzip")
                 .header(header::ACCEPT, "application/vnd.github+json"),
         );
         if let Some(etag) = etag.as_deref() {
@@ -288,13 +289,8 @@ impl Catalog {
             let exhausted = remaining == Some(0);
             let secondary =
                 if status == StatusCode::FORBIDDEN && !exhausted && retry_after.is_none() {
-                    let mut body = Vec::new();
-                    while body.len() < 16 * 1024 {
-                        let Some(chunk) = response.chunk().await? else {
-                            break;
-                        };
-                        body.extend_from_slice(&chunk[..chunk.len().min(16 * 1024 - body.len())]);
-                    }
+                    let body =
+                        read_catalog_body(&mut response, 16 * 1024, "官方接口错误响应过大").await?;
                     let message = String::from_utf8_lossy(&body).to_ascii_lowercase();
                     message.contains("secondary rate limit")
                         || message.contains("abuse detection")
@@ -369,20 +365,15 @@ impl Catalog {
                 .get(header::ETAG)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned);
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await? {
-                if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
-                    return Err(DownloadError::new(ErrorKind::Protocol, "官方接口响应过大"));
-                }
-                bytes.extend_from_slice(&chunk);
-            }
+            let bytes =
+                read_catalog_body(&mut response, 8 * 1024 * 1024, "官方接口响应过大").await?;
             let body: serde_json::Value = serde_json::from_slice(&bytes)
                 .map_err(|_| DownloadError::new(ErrorKind::Protocol, "官方接口返回了无效数据"))?;
             Ok(Outcome::Body(body, response_etag))
         };
         let outcome = tokio::select! {
             _ = self.token.cancelled() => return Err(DownloadError::cancelled()),
-            result = tokio::time::timeout(Duration::from_secs(15), operation) => {
+            result = tokio::time::timeout(Duration::from_secs(25), operation) => {
                 result.map_err(|_| DownloadError::new(ErrorKind::Network, "GitHub 官方接口请求超时"))??
             }
         };
@@ -504,6 +495,26 @@ impl Catalog {
         page: u32,
         include_prerelease: bool,
     ) -> Result<Option<CatalogPage>> {
+        match self.browse_page(resource, page, include_prerelease).await {
+            Err(error)
+                if page == 1
+                    && !include_prerelease
+                    && matches!(resource, Resource::Repository(_))
+                    && error.kind == ErrorKind::Network =>
+            {
+                // 第 0 页只含最新版，继续加载历史时仍从第 1 页开始。
+                self.browse_page(resource, 0, false).await
+            }
+            result => result,
+        }
+    }
+
+    async fn browse_page(
+        &self,
+        resource: &Resource,
+        page: u32,
+        include_prerelease: bool,
+    ) -> Result<Option<CatalogPage>> {
         let repository = resource.repository()?;
         let (owner, repo) = repository
             .split_once('/')
@@ -545,7 +556,11 @@ impl Catalog {
         } else {
             vec![serde_json::from_value(value).map_err(parse_error)?]
         };
-        let has_more = list && raw.len() == 10;
+        let has_more = if list {
+            raw.len() == 10
+        } else {
+            matches!(resource, Resource::Repository(_))
+        };
         let mut releases = Vec::new();
         for mut release in raw {
             if release.draft || (list && release.prerelease && !include_prerelease) {
@@ -771,6 +786,99 @@ impl Catalog {
     }
 }
 
+pub use crate::network::parse_checksum_file as parse_checksum_manifest;
+
+#[test]
+fn companion_checksums_and_ai_labels() {
+    let hash = "AB".repeat(32);
+    for manifest in [
+        format!("{hash}  app.exe"),
+        format!("{hash} *app.exe"),
+        format!("SHA256 (app.exe) = {hash}"),
+        format!("{hash} ./app.exe"),
+    ] {
+        assert_eq!(
+            parse_checksum_manifest(&manifest, "app.exe", false),
+            Some(hash.to_lowercase())
+        );
+        assert!(parse_checksum_manifest(&manifest, "other.exe", false).is_none());
+    }
+    assert_eq!(
+        parse_checksum_manifest(&hash, "app.exe", true),
+        Some(hash.to_lowercase())
+    );
+    assert!(parse_checksum_manifest(&hash, "app.exe", false).is_none());
+    assert!(parse_checksum_manifest(
+        &format!("{hash}{}", " ".repeat(512 * 1024)),
+        "app.exe",
+        true
+    )
+    .is_none());
+    let make = |name: &str| Asset {
+        id: 1,
+        name: name.into(),
+        size: 64,
+        url: String::new(),
+        sha256: None,
+        hints: vec![],
+        unavailable: None,
+    };
+    let mut assets = [make("SHA256SUMS.txt"), make("app.exe.sha256")];
+    assert_eq!(
+        find_checksum_asset(&assets, "app.exe").unwrap().name,
+        "app.exe.sha256"
+    );
+    assets[1].size = 512 * 1024 + 1;
+    assert_eq!(
+        find_checksum_asset(&assets, "app.exe").unwrap().name,
+        "SHA256SUMS.txt"
+    );
+    for marker in ["CUDA", "DirectML", "ROCm", "Vulkan", "CPU"] {
+        assert!(hints(marker).iter().any(|hint| hint.contains(marker)));
+    }
+}
+
+pub fn find_checksum_asset<'a>(assets: &'a [Asset], filename: &str) -> Option<&'a Asset> {
+    use crate::network::{is_checksum_asset, is_single_file_checksum, MAX_CHECKSUM_BYTES};
+    assets
+        .iter()
+        .filter(|a| {
+            a.unavailable.is_none()
+                && (1..=MAX_CHECKSUM_BYTES).contains(&a.size)
+                && is_checksum_asset(&a.name, filename)
+        })
+        .min_by_key(|a| !is_single_file_checksum(&a.name, filename))
+}
+
+pub async fn resolve_companion_sha256(
+    network: &SharedNetwork,
+    release: &Release,
+    asset: &Asset,
+) -> Option<String> {
+    if release.atom {
+        return None;
+    }
+    let candidate = find_checksum_asset(&release.assets, &asset.name)?;
+    let source = parse_release_url(&asset.url).ok()?;
+    let sums = parse_release_url(&candidate.url).ok()?;
+    if source.tag != release.tag
+        || source.tag != sums.tag
+        || source.filename != asset.name
+        || sums.filename != candidate.name
+        || !source.owner.eq_ignore_ascii_case(&sums.owner)
+        || !source.repo.eq_ignore_ascii_case(&sums.repo)
+    {
+        return None;
+    }
+    let net = network.current();
+    tokio::time::timeout(
+        net.probe_timeout,
+        net.read_checksum(&candidate.url, &candidate.name, &asset.name),
+    )
+    .await
+    .ok()?
+}
+
 fn digest(value: Option<String>) -> Option<String> {
     value
         .and_then(|v| v.strip_prefix("sha256:").map(str::to_ascii_lowercase))
@@ -824,6 +932,7 @@ fn hints(name: &str) -> Vec<String> {
             result.push(label.into());
         }
     }
+    crate::selection::add_ai_hints(&name, &mut result);
     result
 }
 

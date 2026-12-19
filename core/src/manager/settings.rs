@@ -176,6 +176,7 @@ impl Actor {
     pub(super) fn update_settings(&mut self, settings: Settings) -> Result<()> {
         settings.network.validate()?;
         settings.agent.validate()?;
+        settings.store.validate()?;
         if settings.limit_kib > 10_000_000 {
             return Err(DownloadError::new(
                 ErrorKind::InvalidInput,

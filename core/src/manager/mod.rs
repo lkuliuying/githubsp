@@ -2,6 +2,7 @@ use crate::{
     engine::{Engine, ProgressMessage, Reporter},
     error::{DownloadError, ErrorKind, Result},
     files::Workspace,
+    installer::InstalledApp,
     model::{
         now_ms, ApiStatus, CheckProgress, CreateOptions, DiagnosticContext, DiagnosticSource,
         DownloadedFile, EngineUpdate, Favorite, NoticeKind, RouteReport, Settings, Snapshot,
@@ -312,6 +313,7 @@ pub enum Action {
 
 enum Operation {
     Snapshot,
+    SaveInstalledApps(Vec<InstalledApp>),
     LiveTask(String, bool, oneshot::Sender<Option<Task>>),
     CreateWith(String, PathBuf, CreateOptions),
     Route(String, Option<String>, bool),
@@ -486,6 +488,16 @@ impl Manager {
 
     pub async fn snapshot(&self) -> Result<Snapshot> {
         self.request(Operation::Snapshot).await
+    }
+    pub async fn installed_apps(&self) -> Result<Vec<InstalledApp>> {
+        self.readers
+            .run(|store, _| store.load_installed_apps())
+            .await
+    }
+    pub async fn save_installed_apps(&self, apps: Vec<InstalledApp>) -> Result<()> {
+        self.request(Operation::SaveInstalledApps(apps))
+            .await
+            .map(drop)
     }
     pub async fn today_stats(&self, since_ms: u64) -> Result<crate::store::TodayStats> {
         self.readers
@@ -1300,6 +1312,7 @@ impl Actor {
             return;
         }
         let result = match request.operation {
+            Operation::SaveInstalledApps(apps) => self.store.save_installed_apps(&apps),
             Operation::CreateWith(url, directory, options) => self.create(url, directory, options),
             Operation::Route(id, route, restart) => self.change_route(&id, route, restart),
             Operation::ApplySuggestion(id, suggestion_id) => {

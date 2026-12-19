@@ -1,6 +1,7 @@
 use crate::{
     error::{DownloadError, ErrorKind, Result},
     history::{self, HistoryPage, PAGE_SIZE, RECENT_TASKS},
+    installer::InstalledApp,
     model::{Settings, StoredTask, TaskStatus},
 };
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -492,6 +493,16 @@ impl Store {
     pub fn settings(&self) -> Result<Settings> {
         self.get_json("preferences").map(|v| v.unwrap_or_default())
     }
+
+    pub fn load_installed_apps(&self) -> Result<Vec<InstalledApp>> {
+        self.get_json("installed_apps")
+            .map(Option::unwrap_or_default)
+    }
+
+    pub fn save_installed_apps(&self, apps: &[InstalledApp]) -> Result<()> {
+        Self::write_json(&self.connection, "installed_apps", apps)
+    }
+
     pub fn get_json<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
         let value: Option<String> = self
             .connection

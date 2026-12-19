@@ -6,6 +6,49 @@ use crate::{
 };
 use std::{path::PathBuf, sync::Arc};
 
+#[test]
+fn store_preferences_and_installed_apps_survive_backup_and_old_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&tmp.path().join("state.db")).unwrap();
+    store
+        .set_json(
+            "preferences",
+            &serde_json::json!({"limitKib":123,"closeToTray":true}),
+        )
+        .unwrap();
+    let mut settings = store.settings().unwrap();
+    assert_eq!(settings.limit_kib, 123);
+    assert!(
+        settings.store.install_root.is_none()
+            && settings.store.create_desktop_shortcut
+            && settings.store.create_start_menu_shortcut
+    );
+    settings.store.validate().unwrap();
+    assert!(store.load_installed_apps().unwrap().is_empty());
+    settings.store.default_start_view = "invalid".into();
+    assert!(settings.store.validate().is_err());
+    settings.store.default_start_view = "store".into();
+    settings.store.create_desktop_shortcut = false;
+    settings.store.install_root = Some(tmp.path().join("apps"));
+    store.save_settings(&settings, None, &[]).unwrap();
+    let apps = [crate::installer::tests::installed(
+        &tmp.path().join("apps/app/v1"),
+    )];
+    store.save_installed_apps(&apps).unwrap();
+    let backup = tmp.path().join("backup.db");
+    store.export_backup(&backup, &|| false).unwrap();
+    let restored = Store::open(&backup).unwrap();
+    assert_eq!(restored.load_installed_apps().unwrap(), apps);
+    let prefs = restored.settings().unwrap();
+    assert_eq!(prefs.store.default_start_view, "store");
+    assert_eq!(prefs.store.install_root, settings.store.install_root);
+    assert!(!prefs.store.create_desktop_shortcut);
+    assert_eq!(prefs.limit_kib, 123);
+    restored.save_installed_apps(&[]).unwrap();
+    assert!(restored.load_installed_apps().unwrap().is_empty());
+    assert_eq!(store.load_installed_apps().unwrap(), apps);
+}
+
 pub(super) fn record(root: &Path, index: u64, status: TaskStatus) -> StoredTask {
     StoredTask {
         task: Task {
