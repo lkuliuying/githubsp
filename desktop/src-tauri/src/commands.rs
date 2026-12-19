@@ -371,6 +371,42 @@ async fn migrate(
 }
 
 #[tauri::command]
+pub fn window_control(window: tauri::WebviewWindow, action: &str) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("只有主窗口可以执行窗口控制操作".into());
+    }
+    let parsed = platform::WindowControlAction::parse(action).ok_or("不支持的窗口控制操作")?;
+    #[cfg(windows)]
+    {
+        let hwnd = window
+            .hwnd()
+            .map_err(|e| format!("无法获取主窗口句柄：{e}"))?;
+        if !platform::window_control(hwnd.0, parsed) {
+            return Err(format!(
+                "无法投递窗口控制消息：{}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        use platform::WindowControlAction::*;
+        match parsed {
+            Minimize => window.minimize(),
+            ToggleMaximize => window.is_maximized().and_then(|maximized| {
+                if maximized {
+                    window.unmaximize()
+                } else {
+                    window.maximize()
+                }
+            }),
+        }
+        .map_err(|e| format!("窗口控制失败：{e}"))
+    }
+}
+
+#[tauri::command]
 pub async fn dispatch(
     app: AppHandle,
     state: State<'_, Arc<Service>>,
@@ -387,6 +423,13 @@ pub async fn dispatch(
             for label in ["main", "notice"] {
                 if let Some(window) = app.get_webview_window(label) {
                     let _ = window.set_theme(Some(theme));
+                    let _ = window.set_background_color(Some(crate::canvas_color(dark)));
+                    #[cfg(windows)]
+                    if label == "main" {
+                        if let Ok(hwnd) = window.hwnd() {
+                            platform::sync_window_background(hwnd.0, dark);
+                        }
+                    }
                 }
             }
             return Ok(Value::Null);

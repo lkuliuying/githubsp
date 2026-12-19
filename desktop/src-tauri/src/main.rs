@@ -11,8 +11,13 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
-use tauri::window::{ProgressBarState, ProgressBarStatus};
+use tauri::window::{Color, ProgressBarState, ProgressBarStatus};
 use tauri::{Emitter, Manager};
+
+fn canvas_color(dark: bool) -> Color {
+    let (r, g, b) = platform::canvas_rgb(dark);
+    Color(r, g, b, 255)
+}
 
 fn main() {
     if let Err(error) = run() {
@@ -136,7 +141,10 @@ fn run_with_startup(startup: platform::Startup) -> Result<(), Box<dyn std::error
     let last_maximized = AtomicBool::new(false);
     let app = tauri::Builder::default()
         .manage(service.clone())
-        .invoke_handler(tauri::generate_handler![commands::dispatch])
+        .invoke_handler(tauri::generate_handler![
+            commands::dispatch,
+            commands::window_control
+        ])
         .on_page_load(move |webview, payload| {
             // 首屏应用外观后再显示，后续重载不能唤起隐藏到托盘的窗口。
             if webview.label() == "main"
@@ -150,11 +158,13 @@ fn run_with_startup(startup: platform::Startup) -> Result<(), Box<dyn std::error
             let handle = app.handle().clone();
             *activation.lock().map_err(|_| "窗口激活状态异常")? = Some(handle.clone());
             install_tray(app.handle())?;
-            if let Some(hwnd) = app
-                .get_webview_window("main")
-                .and_then(|window| window.hwnd().ok())
-            {
-                platform::enable_rounded_frame(hwnd.0);
+            if let Some(window) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                if let Ok(hwnd) = window.hwnd() {
+                    platform::enable_rounded_frame(hwnd.0);
+                    platform::configure_window_surface(hwnd.0, false);
+                }
+                let _ = window.set_background_color(Some(canvas_color(false)));
             }
             // 窗口和服务就绪后才把迁移标记为已投入使用。
             if let Some(locations) = &locations {
@@ -457,8 +467,10 @@ fn show_notice(app: &tauri::AppHandle) {
     let theme = app
         .get_webview_window("main")
         .and_then(|window| window.theme().ok());
+    let background = canvas_color(theme == Some(tauri::Theme::Dark));
     if let Some(window) = app.get_webview_window("notice") {
         let _ = window.set_theme(theme);
+        let _ = window.set_background_color(Some(background));
         #[cfg(windows)]
         let shown = window.hwnd().map(|hwnd| {
             platform::enable_rounded_frame(hwnd.0);
@@ -487,6 +499,7 @@ fn show_notice(app: &tauri::AppHandle) {
     .resizable(false)
     .decorations(false)
     .theme(theme)
+    .background_color(background)
     .shadow(true)
     .always_on_top(true)
     .skip_taskbar(true)
@@ -494,6 +507,7 @@ fn show_notice(app: &tauri::AppHandle) {
     .build();
     match result {
         Ok(window) => {
+            let _ = window.set_background_color(Some(background));
             #[cfg(windows)]
             if let Ok(hwnd) = window.hwnd() {
                 platform::enable_rounded_frame(hwnd.0);

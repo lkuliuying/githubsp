@@ -67,7 +67,7 @@ export const Navigation = memo(function Navigation({ reduced, onSearch }: { redu
   });
   return (
     <aside className="sidebar">
-      <div className="sidebar-brand" data-tauri-drag-region>
+      <div className="sidebar-brand" data-tauri-drag-region="deep">
         <img src={icon} alt="" width="22" height="22" draggable={false} />
         GitHubSP
       </div>

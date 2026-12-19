@@ -3,7 +3,7 @@ import { AnimatePresence, domMax, LazyMotion, motion, MotionConfig } from "motio
 import {
   POPOVER_VARIANTS, SPRING_SNAPPY, TOAST_VARIANTS, transitionThemeWithCircle, useOverlayMotion,
 } from "./lib/motion";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowDownToLine,
@@ -60,6 +60,31 @@ export function App() {
   );
 }
 
+function controlWindow(action: "minimize" | "toggle_maximize") {
+  void invoke("window_control", { action }).catch(error => notify(String(error), "error"));
+}
+
+// 与 Tauri drag.js 保持一致，交互元素只有显式标记时才能拖拽。
+const clickableTags = new Set(["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "LABEL", "SUMMARY"]);
+const interactiveRoles = new Set(["button", "link", "menuitem", "tab", "checkbox", "radio", "switch", "option"]);
+
+function isDragRegion(path: EventTarget[]) {
+  for (const el of path) {
+    if (!(el instanceof HTMLElement)) continue;
+    const region = el.getAttribute("data-tauri-drag-region");
+    if (region === "false") return false;
+    if (region === "deep") return true;
+    if (region === "" || region === "true") return el === path[0];
+    if (region === null && (
+      clickableTags.has(el.tagName) ||
+      (el.hasAttribute("contenteditable") && el.getAttribute("contenteditable") !== "false") ||
+      (el.hasAttribute("tabindex") && el.getAttribute("tabindex") !== "-1") ||
+      interactiveRoles.has(el.getAttribute("role") ?? "")
+    )) return false;
+  }
+  return false;
+}
+
 function MaximizeButton() {
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
@@ -84,7 +109,7 @@ function MaximizeButton() {
       size="icon"
       className="window-control"
       aria-label={maximized ? "还原" : "最大化"}
-      onClick={() => getCurrentWindow().toggleMaximize().catch(error => notify(String(error), "error"))}
+      onClick={() => controlWindow("toggle_maximize")}
     >
       {maximized ? (
         <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true">
@@ -110,6 +135,17 @@ function Shell({ reduced }: { reduced: boolean }) {
   const [notices, showNotices] = useState(false);
   const toastMotion = useOverlayMotion(TOAST_VARIANTS);
   const noticeMotion = useOverlayMotion(POPOVER_VARIANTS);
+  useEffect(() => {
+    if (!isTauri()) return;
+    const onMouseDown = (event: MouseEvent) => {
+      if (event.button !== 0 || event.detail !== 2 || !isDragRegion(event.composedPath())) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      controlWindow("toggle_maximize");
+    };
+    document.addEventListener("mousedown", onMouseDown, true);
+    return () => document.removeEventListener("mousedown", onMouseDown, true);
+  }, []);
   useEffect(() => {
     const root = document.documentElement;
     const sync = (focused: boolean) => root.classList.toggle("is-unfocused", !focused);
@@ -188,9 +224,9 @@ function Shell({ reduced }: { reduced: boolean }) {
       <Navigation reduced={reduced} onSearch={() => showPalette(true)} />
       <CommandPalette open={palette} onClose={() => showPalette(false)} reduced={reduced} />
       <main className="main-workspace">
-        <div className="titlebar" data-tauri-drag-region>
-          <div id="page-header-slot" data-tauri-drag-region />
-          <div className="window-tools">
+        <div className="titlebar" data-tauri-drag-region="deep">
+          <div id="page-header-slot" data-tauri-drag-region="deep" />
+          <div className="window-tools" data-tauri-drag-region="false">
             <Button
               variant="ghost"
               size="icon"
@@ -232,7 +268,7 @@ function Shell({ reduced }: { reduced: boolean }) {
                   size="icon"
                   className="window-control"
                   aria-label="最小化"
-                  onClick={() => getCurrentWindow().minimize().catch(error => notify(String(error), "error"))}
+                  onClick={() => controlWindow("minimize")}
                 >
                   <Minus size={15} />
                 </Button>

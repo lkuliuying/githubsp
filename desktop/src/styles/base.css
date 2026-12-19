@@ -108,12 +108,6 @@ input,
 textarea {
   font: inherit;
 }
-button,
-a,
-input,
-textarea {
-  -webkit-app-region: no-drag;
-}
 button {
   cursor: pointer;
 }
@@ -404,7 +398,6 @@ input[type="checkbox"]:focus-visible {
   padding-inline: 18px;
   font-weight: 650;
   letter-spacing: -0.3px;
-  -webkit-app-region: drag;
 }
 .sidebar-brand img {
   pointer-events: none;
@@ -532,7 +525,6 @@ input[type="checkbox"]:focus-visible {
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-shell);
   user-select: none;
-  -webkit-app-region: drag;
 }
 .main-workspace > .loading {
   flex: 1;

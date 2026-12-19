@@ -1,8 +1,10 @@
 use std::{path::PathBuf, ptr::null_mut, sync::OnceLock};
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, RECT,
+        WPARAM,
     },
+    Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, GetDC, ReleaseDC, HBRUSH, HDC},
     System::{
         Com::CoTaskMemFree,
         DataExchange::COPYDATASTRUCT,
@@ -10,7 +12,10 @@ use windows_sys::Win32::{
         Threading::{CreateMutexW, ReleaseMutex},
     },
     UI::{
-        Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
+        Shell::{
+            DefSubclassProc, FOLDERID_LocalAppData, GetWindowSubclass, RemoveWindowSubclass,
+            SHGetKnownFolderPath, SetWindowSubclass,
+        },
         WindowsAndMessaging::*,
     },
 };
@@ -376,6 +381,253 @@ impl Drop for Instance {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum WindowControlAction {
+    Minimize,
+    ToggleMaximize,
+}
+
+impl WindowControlAction {
+    pub fn parse(action: &str) -> Option<Self> {
+        match action {
+            "minimize" => Some(Self::Minimize),
+            "toggle_maximize" => Some(Self::ToggleMaximize),
+            _ => None,
+        }
+    }
+}
+
+pub fn window_control(hwnd: HWND, action: WindowControlAction) -> bool {
+    // 句柄来自 Tauri 主窗口，异步消息只携带系统命令值，不传递指针。
+    unsafe {
+        let command = match action {
+            WindowControlAction::Minimize => SC_MINIMIZE,
+            WindowControlAction::ToggleMaximize if IsZoomed(hwnd) != 0 => SC_RESTORE,
+            WindowControlAction::ToggleMaximize => SC_MAXIMIZE,
+        };
+        PostMessageW(hwnd, WM_SYSCOMMAND, command as WPARAM, 0) != 0
+    }
+}
+
+pub const fn canvas_rgb(dark: bool) -> (u8, u8, u8) {
+    if dark {
+        (23, 24, 27)
+    } else {
+        (244, 246, 249)
+    }
+}
+
+const fn canvas_colorref(dark: bool) -> u32 {
+    let (r, g, b) = canvas_rgb(dark);
+    u32::from_le_bytes([r, g, b, 0])
+}
+
+fn exposed_strips((old_w, old_h): (i32, i32), (w, h): (i32, i32)) -> [Option<RECT>; 2] {
+    if old_w <= 0 || old_h <= 0 || w <= 0 || h <= 0 {
+        return [None, None];
+    }
+    [
+        (w > old_w).then_some(RECT {
+            left: old_w,
+            top: 0,
+            right: w,
+            bottom: h,
+        }),
+        (h > old_h).then_some(RECT {
+            left: 0,
+            top: old_h,
+            right: old_w.min(w),
+            bottom: h,
+        }),
+    ]
+}
+
+const SURFACE_ID: usize = 0x4753_5001;
+const WM_CANVAS: u32 = WM_APP + 0x51;
+
+struct Surface {
+    webview: HWND,
+    size: (i32, i32),
+    color: u32,
+    brush: HBRUSH,
+}
+
+impl Surface {
+    fn set_color(&mut self, hwnd: HWND, dark: bool) {
+        let color = canvas_colorref(dark);
+        if !self.brush.is_null() && self.color == color {
+            return;
+        }
+        // 只在窗口线程替换画刷，两个窗口类都解除旧引用后才释放自建画刷。
+        unsafe {
+            let next = CreateSolidBrush(color);
+            if next.is_null() {
+                return;
+            }
+            for target in [hwnd, self.webview] {
+                if target.is_null() {
+                    continue;
+                }
+                SetClassLongPtrW(target, GCLP_HBRBACKGROUND, next as _);
+                if GetClassLongPtrW(target, GCLP_HBRBACKGROUND) != next as usize {
+                    if replace_class_brush(hwnd, next, self.brush) {
+                        DeleteObject(next);
+                    }
+                    return;
+                }
+            }
+            self.color = color;
+            let old = std::mem::replace(&mut self.brush, next);
+            if !old.is_null() {
+                DeleteObject(old);
+            }
+        }
+    }
+}
+
+fn replace_class_brush(hwnd: HWND, owned: HBRUSH, replacement: HBRUSH) -> bool {
+    // 类可能与提醒窗口共享，只有确认类不再引用自建画刷后才能释放。
+    unsafe {
+        if hwnd.is_null()
+            || owned.is_null()
+            || GetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND) != owned as usize
+        {
+            return true;
+        }
+        SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, replacement as _);
+        GetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND) != owned as usize
+    }
+}
+
+pub fn configure_window_surface(hwnd: HWND, dark: bool) {
+    // setup 位于主窗口线程，子类安装成功后由 WM_NCDESTROY 接管释放。
+    unsafe {
+        let mut data = 0;
+        if GetWindowSubclass(hwnd, Some(surface_proc), SURFACE_ID, &mut data) != 0 {
+            return;
+        }
+        let webview = FindWindowExW(
+            hwnd,
+            null_mut(),
+            wide("WRY_WEBVIEW").as_ptr(),
+            std::ptr::null(),
+        );
+        let mut rect = RECT::default();
+        GetClientRect(hwnd, &mut rect);
+        let surface = Box::into_raw(Box::new(Surface {
+            webview,
+            size: (rect.right, rect.bottom),
+            color: 0,
+            brush: null_mut(),
+        }));
+        if SetWindowSubclass(hwnd, Some(surface_proc), SURFACE_ID, surface as usize) == 0 {
+            drop(Box::from_raw(surface));
+            return;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CLIPCHILDREN as isize);
+        for target in [hwnd, webview] {
+            if !target.is_null() {
+                let style = GetClassLongPtrW(target, GCL_STYLE) as u32;
+                SetClassLongPtrW(target, GCL_STYLE, (style & !(CS_HREDRAW | CS_VREDRAW)) as _);
+            }
+        }
+        sync_window_background(hwnd, dark);
+    }
+}
+
+pub fn sync_window_background(hwnd: HWND, dark: bool) {
+    // 仅传递布尔值，跨线程调用也由主窗口串行更新画刷。
+    unsafe {
+        SendMessageW(hwnd, WM_CANVAS, dark as WPARAM, 0);
+    }
+}
+
+unsafe extern "system" fn surface_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    data: usize,
+) -> LRESULT {
+    let surface = data as *mut Surface;
+    // data 由本子类独占，调用下游过程时不保留借用，防止重入销毁。
+    unsafe {
+        match msg {
+            WM_CANVAS => {
+                (*surface).set_color(hwnd, wparam != 0);
+                return 0;
+            }
+            WM_ERASEBKGND if !(*surface).brush.is_null() => {
+                let mut rect = RECT::default();
+                if GetClientRect(hwnd, &mut rect) != 0
+                    && FillRect(wparam as HDC, &rect, (*surface).brush) != 0
+                {
+                    return 1;
+                }
+            }
+            WM_SIZE if wparam != SIZE_MINIMIZED as usize => {
+                let previous = (*surface).size;
+                let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+                let mut current = 0;
+                let mut rect = RECT::default();
+                if GetWindowSubclass(hwnd, Some(surface_proc), id, &mut current) == 0
+                    || current != data
+                    || GetClientRect(hwnd, &mut rect) == 0
+                {
+                    return result;
+                }
+                let size = (rect.right, rect.bottom);
+                (*surface).size = size;
+                let strips = exposed_strips(previous, size);
+                if (*surface).brush.is_null() || strips.iter().all(Option::is_none) {
+                    return result;
+                }
+                for target in [hwnd, (*surface).webview] {
+                    if target.is_null() {
+                        continue;
+                    }
+                    let dc = GetDC(target);
+                    if !dc.is_null() {
+                        for strip in strips.iter().flatten() {
+                            FillRect(dc, strip, (*surface).brush);
+                        }
+                        ReleaseDC(target, dc);
+                    }
+                }
+                return result;
+            }
+            WM_DESTROY | WM_PARENTNOTIFY
+                if msg == WM_DESTROY
+                    || (wparam as u16 == WM_DESTROY as u16
+                        && lparam as HWND == (*surface).webview) =>
+            {
+                // 父窗口收到 WM_NCDESTROY 时，子窗口句柄已失效。
+                if !replace_class_brush((*surface).webview, (*surface).brush, null_mut()) {
+                    // 若系统拒绝解除引用，画刷留给窗口类注销时回收。
+                    replace_class_brush(hwnd, (*surface).brush, null_mut());
+                    (*surface).brush = null_mut();
+                }
+                (*surface).webview = null_mut();
+            }
+            WM_NCDESTROY => {
+                RemoveWindowSubclass(hwnd, Some(surface_proc), id);
+                let surface = Box::from_raw(surface);
+                let detached = replace_class_brush(surface.webview, surface.brush, null_mut());
+                if replace_class_brush(hwnd, surface.brush, null_mut())
+                    && detached
+                    && !surface.brush.is_null()
+                {
+                    DeleteObject(surface.brush);
+                }
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+}
+
 pub fn enable_rounded_frame(hwnd: HWND) -> bool {
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -410,6 +662,43 @@ pub fn system_reduce_motion() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_control_accepts_only_known_actions() {
+        use WindowControlAction::*;
+        assert_eq!(WindowControlAction::parse("minimize"), Some(Minimize));
+        assert_eq!(
+            WindowControlAction::parse("toggle_maximize"),
+            Some(ToggleMaximize)
+        );
+        for action in ["", "maximize", "close", "Minimize", "minimize "] {
+            assert_eq!(WindowControlAction::parse(action), None);
+        }
+    }
+
+    #[test]
+    fn canvas_matches_css_and_win32_byte_order() {
+        assert_eq!(canvas_rgb(false), (244, 246, 249));
+        assert_eq!(canvas_colorref(false), 0x00F9F6F4);
+        assert_eq!(canvas_rgb(true), (23, 24, 27));
+        assert_eq!(canvas_colorref(true), 0x001B1817);
+    }
+
+    #[test]
+    fn exposed_strips_cover_only_new_client_area() {
+        let strips = |old, new| {
+            exposed_strips(old, new).map(|rect| rect.map(|r| (r.left, r.top, r.right, r.bottom)))
+        };
+        let old = (100, 80);
+        let right = Some((100, 0, 120, 80));
+        let bottom = Some((0, 80, 100, 90));
+        assert_eq!(strips(old, (120, 80)), [right, None]);
+        assert_eq!(strips(old, (100, 90)), [None, bottom]);
+        assert_eq!(strips(old, (120, 90)), [Some((100, 0, 120, 90)), bottom]);
+        assert_eq!(strips(old, (90, 70)), [None, None]);
+        assert_eq!(strips((0, 0), old), [None, None]);
+        assert_eq!(strips(old, (90, 90)), [None, Some((0, 80, 90, 90))]);
+    }
 
     #[test]
     fn startup_resolution_prefers_explicit_then_saved_then_default_without_fallback_on_bad_config()

@@ -103,6 +103,7 @@ export function SpeedLimitPopover({
   return (
     <div
       className="limit-popover"
+      data-tauri-drag-region="false"
       ref={root}
       onBlur={(event) => {
         if (open && !saving && !done && !event.currentTarget.contains(event.relatedTarget))
