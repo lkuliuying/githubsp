@@ -89,12 +89,14 @@ impl NetworkSettings {
         let invalid = || {
             DownloadError::new(
                 ErrorKind::InvalidInput,
-                "代理地址须为不含账号、密码、路径或查询参数的 HTTP / HTTPS / SOCKS5 地址",
+                "代理地址须为不含账号、密码、路径或查询参数的 HTTP / HTTPS / SOCKS5 地址，SOCKS5 还须指定端口",
             )
         };
         let url = url::Url::parse(&self.proxy_url).map_err(|_| invalid())?;
-        if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h")
-            || url.host_str().is_none()
+        if self.proxy_url.trim() != self.proxy_url
+            || !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h")
+            || url.host_str().is_none_or(str::is_empty)
+            || (matches!(url.scheme(), "socks5" | "socks5h") && url.port().is_none())
             || !url.username().is_empty()
             || url.password().is_some()
             || !matches!(url.path(), "" | "/")
@@ -144,6 +146,11 @@ mod tests {
         .is_ok());
         for url in [
             "",
+            "socks5://",
+            "socks5h:///",
+            "socks5://127.0.0.1",
+            "socks5h://localhost",
+            " socks5://localhost:1080",
             "ftp://localhost:7890",
             "http://user:password@localhost",
             "socks5://user:password@localhost:1080",

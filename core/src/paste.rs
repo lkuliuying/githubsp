@@ -116,7 +116,14 @@ fn recognize_text(text: &str, bare: bool) -> Option<LinkSuggestion> {
         match resource {
             Resource::Asset(_) | Resource::Latest(_, Some(_)) => {
                 if assets.len() < MAX_LINKS
-                    && !assets.iter().any(|(u, _)| u.eq_ignore_ascii_case(&url))
+                    && !assets
+                        .iter()
+                        .any(|(_, existing)| match (existing, &resource) {
+                            (Resource::Latest(a, x), Resource::Latest(b, y)) => {
+                                a.eq_ignore_ascii_case(b) && x == y
+                            }
+                            _ => existing == &resource,
+                        })
                 {
                     assets.push((url, resource));
                 }
@@ -351,7 +358,11 @@ fn deobfuscate(text: &str) -> String {
         let j = skip(end);
         let slash = lower[j..].starts_with('/');
         if slash {
-            end = skip(j + 1);
+            end = if &lower[start..j] == "github.com" {
+                j + 1
+            } else {
+                skip(j + 1)
+            };
         }
         out.push_str(&text[copied..start]);
         out.push_str(if slash { "github.com/" } else { "github.com" });
@@ -535,6 +546,21 @@ mod tests {
         let s = recognize("https://github.com/o/r/releases/latest").unwrap();
         assert!(s.latest);
         assert_eq!(s.kind, SuggestionKind::Repository);
+    }
+
+    #[test]
+    fn respects_host_boundaries_and_case_sensitive_asset_paths() {
+        assert!(recognize_input("https://github.com/ owner/repo").is_none());
+        assert!(recognize_input("gitlab.com/user/project").is_none());
+        assert!(recognize_input("v1.2.3/app.exe").is_none());
+        assert_eq!(
+            recognize_input("github[.]com/ owner/repo")
+                .unwrap()
+                .repository,
+            "owner/repo"
+        );
+        let links = "https://github.com/O/R/releases/download/V1/Tool-X64.zip\nhttps://github.com/o/r/releases/download/V1/Tool-X64.zip\nhttps://github.com/o/r/releases/download/V1/tool-x64.zip\nhttps://github.com/o/r/releases/download/v1/tool-x64.zip";
+        assert_eq!(recognize(links).unwrap().count, 3);
     }
 
     #[test]

@@ -507,7 +507,7 @@ impl Library {
                 .releases
                 .into_iter()
                 .find(|release| include_prerelease || !release.prerelease),
-            Err(error) if error.kind != ErrorKind::Cancelled => {
+            Err(error) if error.retryable() => {
                 match self.catalog.atom_latest(&favorite.repository).await {
                     Ok(release) => {
                         entry.failures = 0;
@@ -537,9 +537,11 @@ impl Library {
                     }
                 }
             }
-            Err(error) => {
-                return Err(error);
+            Err(error) if error.kind != ErrorKind::Cancelled => {
+                favorite.error = Some(error.message);
+                None
             }
+            Err(error) => return Err(error),
         };
         let Some(release) = release else {
             if !request_failed {

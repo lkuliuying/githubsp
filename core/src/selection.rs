@@ -159,6 +159,7 @@ fn mismatch(name: &str, preference: &AssetPreference) -> Option<String> {
     let macos = n.contains("darwin")
         || n.contains("macos")
         || tokens.contains(&"osx")
+        || tokens.contains(&"mac")
         || n.ends_with(".dmg")
         || n.ends_with(".pkg");
     let linux = n.contains("linux")
@@ -180,15 +181,14 @@ fn mismatch(name: &str, preference: &AssetPreference) -> Option<String> {
             .into(),
         );
     }
-    let x64 = n.contains("x86_64")
-        || n.contains("amd64")
-        || tokens.contains(&"x64")
-        || n.contains("win64");
+    let x86_64 = n.contains("x86_64") || n.contains("x86-64");
+    let x64 = x86_64 || n.contains("amd64") || tokens.contains(&"x64") || n.contains("win64");
     let arm64 = n.contains("aarch64") || n.contains("arm64");
     let x86 = n.contains("i386")
         || n.contains("i686")
-        || n.contains("win32")
-        || (tokens.contains(&"x86") && !n.contains("x86_64"));
+        || tokens.contains(&"ia32")
+        || (n.contains("win32") && !x64 && !arm64)
+        || (tokens.contains(&"x86") && !x86_64);
     let architectures: Vec<_> = [(x64, "x64"), (arm64, "arm64"), (x86, "x86")]
         .into_iter()
         .filter_map(|(matched, value)| matched.then_some(value))
@@ -295,6 +295,30 @@ mod tests {
                     unavailable: None,
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn explicit_architecture_overrides_win32_platform() {
+        for (name, arch) in [
+            ("app-windows-x86-64.exe", "x64"),
+            ("VSCode-win32-x64-1.90.0.zip", "x64"),
+            ("App-win32-arm64.zip", "arm64"),
+            ("app-win32-ia32.zip", "x86"),
+            ("emacs-win32.zip", "x86"),
+            ("app-mac-x64.zip", "x64"),
+        ] {
+            let preference = AssetPreference {
+                platform: if name.starts_with("app-mac") {
+                    "macos"
+                } else {
+                    "windows"
+                }
+                .into(),
+                architecture: arch.into(),
+                package: "any".into(),
+            };
+            assert_eq!(mismatch(name, &preference), None, "{name}");
         }
     }
 

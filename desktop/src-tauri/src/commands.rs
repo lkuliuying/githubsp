@@ -261,8 +261,17 @@ fn moved(
     Ok(ids)
 }
 
+pub fn exit_if_failed(app: &AppHandle, service: &Service) -> bool {
+    if !service.shutdown_failed.load(Ordering::Acquire) {
+        return false;
+    }
+    service.exit_ready.store(true, Ordering::Release);
+    app.exit(1);
+    true
+}
+
 pub async fn quit(app: AppHandle, service: Arc<Service>) {
-    if service.closing.swap(true, Ordering::AcqRel) {
+    if exit_if_failed(&app, &service) || service.closing.swap(true, Ordering::AcqRel) {
         return;
     }
     // 先通知本机 Agent 停止并取消目录查询与收藏请求，再等待命令排空，避免退出被长轮询或网络阻塞。
@@ -295,7 +304,6 @@ async fn migrate(
     directory: PathBuf,
     keep: bool,
 ) -> Result<Value, String> {
-    let _gate = service.gate.write().await;
     if service.closing.load(Ordering::Acquire) {
         return Err("应用正在退出或迁移".into());
     }
@@ -304,21 +312,39 @@ async fn migrate(
         .clone()
         .ok_or("隔离运行或随身数据模式不能修改正式数据位置")?;
     let source = service.directory.clone();
-    let target = relocation::validate_target(&source, &directory).map_err(|e| e.to_string())?;
-    let lock = platform::DirectoryLock::acquire(&target)?;
-    *service.migration_lock.lock().map_err(|_| "迁移锁异常")? = Some(lock);
-    service.shutdown().await?;
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        locations
-            .migrate(&source, &target, keep)
-            .map_err(|e| e.to_string())
+    let inspect_source = source.clone();
+    let target = tauri::async_runtime::spawn_blocking(move || {
+        relocation::validate_target(&inspect_source, &directory)
     })
     .await
+    .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
-    if let Err(error) = result {
-        return Err(format!("迁移未完成，服务已停止，请重新启动以恢复：{error}"));
+    let _gate = service
+        .gate
+        .try_write()
+        .map_err(|_| "当前有正在进行的检查或操作，请先等待完成或取消后再迁移数据目录")?;
+    let lock = platform::DirectoryLock::acquire(&target)?;
+    if service.closing.swap(true, Ordering::AcqRel) {
+        return Err("应用正在退出或迁移".into());
     }
-    platform::restart()?;
+    // 成功启动新进程后才交给 Service 保管，之前任一步失败都会释放目录锁。
+    let result = async {
+        service.shutdown().await?;
+        tauri::async_runtime::spawn_blocking(move || locations.migrate(&source, &target, keep))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|error| format!("迁移未完成，服务已停止，请重新启动以恢复：{error}"))?;
+        service.restart()
+    }
+    .await;
+    if let Err(error) = result {
+        service.shutdown_failed.store(true, Ordering::Release);
+        return Err(error);
+    }
+    *service
+        .migration_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(lock);
     service.exit_ready.store(true, Ordering::Release);
     app.exit(0);
     Ok(Value::Null)
@@ -332,6 +358,7 @@ pub async fn dispatch(
 ) -> Result<Value, String> {
     let service = state.inner().clone();
     match request {
+        Request::Close if exit_if_failed(&app, &service) => return Ok(Value::Null),
         Request::Exit => {
             tauri::async_runtime::spawn(quit(app, service));
             return Ok(Value::Null);
@@ -340,7 +367,8 @@ pub async fn dispatch(
             if !service.closing.load(Ordering::Acquire) {
                 return Err("请先保存并停止当前服务".into());
             }
-            platform::restart()?;
+            let _gate = service.gate.write().await;
+            service.restart()?;
             service.exit_ready.store(true, Ordering::Release);
             app.exit(0);
             return Ok(Value::Null);
@@ -392,7 +420,7 @@ pub async fn dispatch(
             let path = file.path().to_owned();
             let target = path.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                githubsp_lib::watchlist::write_file(&manifest, &target)
+                githubsp_lib::watchlist::write_file_overwrite(&manifest, &target)
             })
             .await
             .map_err(|e| e.to_string())?
@@ -436,6 +464,10 @@ pub async fn dispatch(
     let catalog = &service.catalog;
     let result: githubsp_lib::error::Result<Snapshot> = match request {
         Request::Bootstrap => {
+            if let Some(error) = service.agent_error.get() {
+                use tauri::Emitter;
+                let _ = app.emit("workspace-error", error);
+            }
             let snapshot = manager.snapshot().await.map_err(|e| e.to_string())?;
             let location_state = service
                 .locations
@@ -780,10 +812,15 @@ pub async fn dispatch(
             return value(log::diagnostics(&snapshot, &service.directory));
         }
         Request::InspectMigration { directory } => {
+            let source = service.directory.clone();
             return value(
-                relocation::inspect_target(&service.directory, &directory)
-                    .map_err(|e| e.to_string())?,
-            )
+                tauri::async_runtime::spawn_blocking(move || {
+                    relocation::inspect_target(&source, &directory)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?,
+            );
         }
         Request::HideNotice => {
             if let Some(window) = app.get_webview_window("notice") {

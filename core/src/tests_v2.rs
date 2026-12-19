@@ -282,7 +282,9 @@ impl ApiFixture {
                 let etag_match = request
                     .to_ascii_lowercase()
                     .contains("if-none-match: \"release-v1\"");
-                let effective = if status == 200 && etag_match {
+                let effective = if request.starts_with("GET /repos/test/denied/") {
+                    403
+                } else if status == 200 && etag_match {
                     304
                 } else {
                     status
@@ -292,7 +294,9 @@ impl ApiFixture {
                 } else {
                     body.to_string()
                 };
-                let extra = if status == 429 {
+                let extra = if effective == 403 {
+                    "X-RateLimit-Remaining: 4999\r\nX-RateLimit-Reset: 4070908800\r\n"
+                } else if status == 429 {
                     "Retry-After: 120\r\nX-RateLimit-Remaining: 0\r\n"
                 } else {
                     "ETag: \"release-v1\"\r\n"
@@ -363,6 +367,14 @@ async fn official_catalog_pagination_latest_cache_and_rate_limit() {
             .len(),
         2
     );
+    let page = catalog
+        .browse("https://github.com/test/repo", 0, true)
+        .await
+        .unwrap();
+    assert!(page
+        .releases
+        .iter()
+        .any(|r| r.prerelease && !r.assets.is_empty()));
     catalog.expire_cache().await;
     catalog
         .browse("https://github.com/test/repo", 0, false)
@@ -390,6 +402,58 @@ async fn official_catalog_pagination_latest_cache_and_rate_limit() {
     assert!(rate.next_allowed().await > crate::model::now_ms());
     let direct = "https://github.com/test/repo/releases/download/v1/file.bin";
     assert_eq!(rate.resolve(direct).await.unwrap().0, direct);
+}
+
+#[tokio::test]
+async fn permission_denied_does_not_throttle_other_repositories() {
+    let fixture = ApiFixture::new(200).await;
+    let catalog = crate::catalog::Catalog::new(fixture.network.clone());
+    let error = catalog.browse("test/denied", 0, false).await.unwrap_err();
+    assert_eq!(error.kind, crate::error::ErrorKind::Permission);
+    assert_eq!(catalog.next_allowed().await, 0);
+    catalog.browse("test/repo", 0, false).await.unwrap();
+    assert_eq!(fixture.calls.lock().unwrap().len(), 2);
+    let secondary = ApiFixture::with_response(
+        403,
+        |_| serde_json::json!({"message":"You have exceeded a secondary rate limit"}),
+    )
+    .await;
+    let catalog = crate::catalog::Catalog::new(secondary.network.clone());
+    assert_eq!(
+        catalog
+            .browse("test/denied", 0, false)
+            .await
+            .unwrap_err()
+            .retry_after,
+        Some(std::time::Duration::from_secs(60))
+    );
+}
+
+#[tokio::test]
+async fn missing_stable_release_does_not_fall_back_to_atom() {
+    let fixture = ApiFixture::new(404).await;
+    let mut network = fixture.network.clone();
+    network.client = reqwest::Client::builder()
+        .no_proxy()
+        .resolve("github.com", "127.0.0.1:1".parse().unwrap())
+        .build()
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let manager = crate::manager::Manager::start(
+        &root.path().join("tasks.sqlite3"),
+        crate::engine::Engine::production().unwrap(),
+        std::sync::Arc::new(|_| {}),
+    )
+    .unwrap();
+    let library =
+        crate::library::Library::new(crate::catalog::Catalog::new(network), manager.clone());
+    let snapshot = library.add("test/repo".into()).await.unwrap();
+    assert!(snapshot.favorites[0].latest.is_none());
+    assert_eq!(
+        snapshot.favorites[0].error.as_deref(),
+        Some("未找到公开仓库、正式版本或附件，请核对地址")
+    );
+    manager.shutdown().await.unwrap();
 }
 
 #[tokio::test]

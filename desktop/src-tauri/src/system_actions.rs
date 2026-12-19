@@ -112,8 +112,8 @@ pub fn open_directory(path: &Path) -> Result<(), String> {
         return Err("保存位置不是目录".into());
     }
     let display = path.to_string_lossy();
-    let stripped = display.strip_prefix(r"\\?\").unwrap_or(&display);
-    shell_open(std::ffi::OsStr::new(stripped))
+    let stripped = crate::platform::normalize_path(&display);
+    shell_open(std::ffi::OsStr::new(stripped.as_ref()))
 }
 
 pub fn open_link(link: &str, release_only: bool) -> Result<(), String> {

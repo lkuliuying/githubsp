@@ -230,6 +230,9 @@ enum Mode {
     Crawl,
     /// 测速请求也很慢，模拟低于 50 KB/s 的网络。
     CrawlProbe,
+    Corrupt,
+    PartialRateLimit,
+    PartialNoValidator,
 }
 
 struct Fixture {
@@ -347,7 +350,7 @@ async fn serve(
                 .await;
             return;
         }
-        let digest = if mode == Mode::NoDigest {
+        let digest = if matches!(mode, Mode::NoDigest | Mode::PartialNoValidator) {
             None
         } else if mode == Mode::BadDigest {
             Some(format!("sha256:{}", "0".repeat(64)))
@@ -382,6 +385,9 @@ async fn serve(
             };
             permit.forget();
         }
+    }
+    if is_probe && mode == Mode::CrawlProbe {
+        tokio::time::sleep(Duration::from_millis(1200)).await;
     }
     if is_probe && request.starts_with("GET /slow-probe/") {
         tokio::time::sleep(Duration::from_millis(120)).await;
@@ -423,8 +429,12 @@ async fn serve(
         let _ = socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://github.com/unsafe\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
         return;
     }
-    if !is_probe && (mode == Mode::RateLimit || mode == Mode::Retry && count == 1) {
-        let retry = if mode == Mode::RateLimit {
+    if !is_probe
+        && (mode == Mode::PartialRateLimit && count > 1
+            || mode == Mode::RateLimit
+            || mode == Mode::Retry && count == 1)
+    {
+        let retry = if matches!(mode, Mode::RateLimit | Mode::PartialRateLimit) {
             "Retry-After: 60\r\n"
         } else {
             ""
@@ -473,7 +483,7 @@ async fn serve(
     if !matches!(mode, Mode::NoLength | Mode::NoMetadata) {
         headers.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
-    if mode != Mode::NoDigest {
+    if !matches!(mode, Mode::NoDigest | Mode::PartialNoValidator) {
         headers.push_str(if mode == Mode::ChangedEtag && !is_probe {
             "ETag: \"changed\"\r\n"
         } else {
@@ -493,6 +503,15 @@ async fn serve(
     }
     headers.push_str("\r\n");
     if socket.write_all(headers.as_bytes()).await.is_err() {
+        return;
+    }
+    if !is_probe && mode == Mode::Corrupt {
+        let _ = socket.write_all(&vec![0; body.len()]).await;
+        return;
+    }
+    if !is_probe && matches!(mode, Mode::PartialRateLimit | Mode::PartialNoValidator) && count == 1
+    {
+        let _ = socket.write_all(&body[..body.len() / 2]).await;
         return;
     }
     if mode == Mode::Timeout && !is_probe {
@@ -543,6 +562,17 @@ fn record(directory: &Path) -> StoredTask {
 
 #[test]
 fn validates_release_urls_and_windows_filenames() {
+    for tag in [".", "..", "%2e", "%2e%2E", ".%2e"] {
+        assert!(crate::source::parse_resource(&format!(
+            "https://github.com/test/repo/releases/tag/{tag}"
+        ))
+        .is_err());
+        assert!(parse_release_url(&format!(
+            "https://github.com/test/repo/releases/download/{tag}/file.bin"
+        ))
+        .is_err());
+    }
+    assert!(parse_release_url(&SOURCE.replace("test/", "gitlab.com/")).is_err());
     let source = parse_release_url(
         " https://github.com/test/repo/releases/download/v1/%E4%B8%AD%E6%96%87%20file.exe ",
     )
@@ -859,6 +889,29 @@ fn parses_ranges_and_collision_names() {
 }
 
 #[tokio::test]
+#[cfg(windows)]
+async fn publishes_single_and_multi_part_files_beyond_max_path() {
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("d".repeat(120));
+    let directory = parent.join("e".repeat(254 - parent.to_string_lossy().encode_utf16().count()));
+    std::fs::create_dir_all(&directory).unwrap();
+    for size in [65536, 2 * 1024 * 1024] {
+        let fixture = Fixture::new(Mode::Range, size).await;
+        let engine = fixture.engine();
+        engine.connections.set(2);
+        let file = engine
+            .run(
+                record(&directory),
+                CancellationToken::new(),
+                Reporter::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(file.path).unwrap(), *fixture.bytes);
+    }
+}
+
+#[tokio::test]
 async fn downloads_ranges_and_preserves_existing_file() {
     let fixture = Fixture::new(Mode::Range, 64 * 1024).await;
     let root = tempfile::tempdir().unwrap();
@@ -910,6 +963,43 @@ async fn supports_single_stream_unknown_length_and_empty_file() {
         );
         assert_eq!(std::fs::read(file.path).unwrap(), *fixture.bytes);
     }
+}
+
+#[tokio::test]
+async fn integrity_failure_discards_persisted_progress_before_resume() {
+    let bad = Fixture::new(Mode::Corrupt, 65536).await;
+    let good = Fixture::new(Mode::Range, 65536).await;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tasks.sqlite3");
+    let manager = Manager::start(&path, bad.engine(), Arc::new(|_| {})).unwrap();
+    let id = manager
+        .create(SOURCE.into(), root.path().into())
+        .await
+        .unwrap()
+        .tasks[0]
+        .id
+        .clone();
+    let failed = wait_for(&manager, |s| s.tasks[0].status == TaskStatus::Failed).await;
+    assert_eq!(failed.tasks[0].verification, Verification::Failed);
+    assert_eq!(failed.tasks[0].downloaded, 0);
+    assert!(!root
+        .path()
+        .join(format!(".githubsp-{id}/part-0.bin"))
+        .exists());
+    manager.shutdown().await.unwrap();
+    assert!(Store::open(&path)
+        .unwrap()
+        .task(&id)
+        .unwrap()
+        .unwrap()
+        .checkpoint
+        .is_none());
+    let manager = Manager::start(&path, good.engine(), Arc::new(|_| {})).unwrap();
+    let resumed = manager.action(id, Action::Resume).await.unwrap();
+    assert_eq!(resumed.tasks[0].verification, Verification::Pending);
+    wait_for(&manager, |s| s.tasks[0].status == TaskStatus::Completed).await;
+    assert_eq!(*good.requests.lock().unwrap(), ["0-524287", "0-65535"]);
+    manager.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -1074,6 +1164,26 @@ async fn segmented_download_pauses_resumes_and_assembles_identical_file() {
 }
 
 #[test]
+fn extreme_ranges_and_malformed_lengths_do_not_wrap() {
+    for total in [u64::MAX, u64::MAX - 5, i64::MAX as u64] {
+        let parts = crate::engine::plan_parts(Some(total), true, 8);
+        assert_eq!(parts.last().unwrap().1, Some(total - 1));
+        assert!(parts.windows(2).all(|w| w[0].1.unwrap() + 1 == w[1].0));
+    }
+    let mut part = crate::model::Part {
+        start: 3,
+        end: Some(1),
+        downloaded: 0,
+        sha256: String::new(),
+    };
+    assert_eq!(part.length(), None);
+    part.end = Some(u64::MAX);
+    assert_eq!(part.length(), Some(u64::MAX - 2));
+    part.start = 0;
+    assert_eq!(part.length(), None);
+}
+
+#[test]
 fn part_plan_respects_threshold_minimum_segment_and_limit() {
     use crate::engine::plan_parts;
     const MIB: u64 = 1024 * 1024;
@@ -1177,6 +1287,71 @@ async fn queue_pause_resume_duplicate_requests_and_cancellation() {
     manager.action(first, Action::Remove).await.unwrap();
     assert!(root.path().join("file.bin").exists());
     manager.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn batch_resolution_shares_deadline_and_preserves_order() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fixture = Fixture::new(Mode::Range, 1024).await;
+    let mut network = fixture.network.clone();
+    network.api_base = format!("http://{}", listener.local_addr().unwrap());
+    let catalog = crate::catalog::Catalog::new(network);
+    let root = tempfile::tempdir().unwrap();
+    let manager = Manager::start(
+        &root.path().join("tasks.sqlite3"),
+        fixture.engine(),
+        Arc::new(|_| {}),
+    )
+    .unwrap();
+    let mut urls: Vec<_> = (0..9)
+        .map(|i| format!("https://github.com/test/repo{i}/releases/latest/download/file.bin"))
+        .collect();
+    urls.push(SOURCE.into());
+    let batch = crate::intake::create_batch(&manager, &catalog, urls.clone(), root.path(), None);
+    let stalled = async {
+        let mut connections = Vec::new();
+        for _ in 0..8 {
+            connections.push(listener.accept().await.unwrap().0);
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), listener.accept())
+                .await
+                .is_err()
+        );
+        connections
+    };
+    let (result, connections) = tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::join!(batch, tokio::time::timeout(Duration::from_secs(4), stalled))
+    })
+    .await
+    .unwrap();
+    assert_eq!(connections.unwrap().len(), 8);
+    let items = result.unwrap().items;
+    assert!(items.iter().map(|item| &item.input).eq(&urls));
+    assert!(items[..9].iter().all(|item| item.status == "failed"
+        && item.message.as_deref() == Some("批量解析附件超时，请稍后重试")));
+    assert_eq!(items[9].status, "created");
+    manager.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_closes_cached_reader_before_writer() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(Mode::Range, 1024).await;
+    let manager = Manager::start(
+        &root.path().join("tasks.sqlite3"),
+        fixture.engine(),
+        Arc::new(|_| {}),
+    )
+    .unwrap();
+    manager.today_stats(0).await.unwrap();
+    let mut settings = manager.snapshot().await.unwrap().settings;
+    settings.limit_kib = 731;
+    manager.settings(settings).await.unwrap();
+    manager.shutdown().await.unwrap();
+    for file in ["tasks.sqlite3-wal", "tasks.sqlite3-shm"] {
+        assert!(!root.path().join(file).exists(), "{file}");
+    }
 }
 
 #[tokio::test]
@@ -1318,17 +1493,11 @@ fn recovers_abrupt_exit_and_preserves_unrecognized_temporary_files() {
 }
 
 #[tokio::test]
-async fn switches_to_another_route_without_mixing_partial_content() {
-    let broken = Fixture::new(Mode::IgnoreRange, 64 * 1024).await;
-    let good = Fixture::new(Mode::Range, 64 * 1024).await;
-    let mut engine = broken.engine();
-    let mut route = good.network.routes[0].clone();
-    route.id = "fallback".into();
-    route.prefix = route
-        .prefix
-        .map(|prefix| prefix.replace("/download/", "/slow-probe/"));
-    engine.network.routes.push(route);
+async fn multipart_retry_without_validator_starts_at_part_boundary() {
+    let fixture = Fixture::new(Mode::PartialNoValidator, 2 * 1024 * 1024).await;
     let root = tempfile::tempdir().unwrap();
+    let engine = fixture.engine();
+    engine.connections.set(2);
     let file = engine
         .run(
             record(root.path()),
@@ -1337,9 +1506,49 @@ async fn switches_to_another_route_without_mixing_partial_content() {
         )
         .await
         .unwrap();
-    assert_eq!(std::fs::read(file.path).unwrap(), *good.bytes);
-    assert_eq!(broken.requests.lock().unwrap().len(), 2);
-    assert_eq!(good.requests.lock().unwrap().len(), 2);
+    assert_eq!(std::fs::read(file.path).unwrap(), *fixture.bytes);
+    let ranges = fixture.requests.lock().unwrap();
+    assert!(ranges.len() >= 4);
+    assert!(
+        ranges
+            .iter()
+            .all(|v| matches!(v.as_str(), "0-524287" | "0-1048575" | "1048576-2097151")),
+        "{ranges:?}"
+    );
+}
+
+#[tokio::test]
+async fn switches_to_another_route_without_mixing_partial_content() {
+    for (mode, expected_range) in [
+        (Mode::IgnoreRange, "0-65535"),
+        (Mode::Corrupt, "0-65535"),
+        (Mode::PartialRateLimit, "32768-65535"),
+    ] {
+        let broken = Fixture::new(mode, 64 * 1024).await;
+        let good = Fixture::new(Mode::Range, 64 * 1024).await;
+        let mut engine = broken.engine();
+        let mut route = good.network.routes[0].clone();
+        route.id = "fallback".into();
+        route.prefix = route
+            .prefix
+            .map(|prefix| prefix.replace("/download/", "/slow-probe/"));
+        engine.network.routes.push(route);
+        let root = tempfile::tempdir().unwrap();
+        let file = engine
+            .run(
+                record(root.path()),
+                CancellationToken::new(),
+                Reporter::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(file.path).unwrap(), *good.bytes);
+        assert_eq!(
+            broken.requests.lock().unwrap().len(),
+            if mode == Mode::PartialRateLimit { 3 } else { 2 }
+        );
+        assert_eq!(*good.requests.lock().unwrap(), ["0-524287", expected_range]);
+    }
 }
 
 #[tokio::test]
@@ -1828,6 +2037,8 @@ async fn software_and_watchlist_migration_require_preview_and_preserve_local_bou
     let file = root.path().join("watchlist.json");
     watchlist::write_file(&portable, &file).unwrap();
     assert!(watchlist::write_file(&portable, &file).is_err());
+    std::fs::write(&file, b"old contents").unwrap();
+    watchlist::write_file_overwrite(&portable, &file).unwrap();
     assert_eq!(
         watchlist::parse(&std::fs::read_to_string(&file).unwrap())
             .unwrap()

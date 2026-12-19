@@ -98,7 +98,8 @@ pub struct Part {
 
 impl Part {
     pub fn length(&self) -> Option<u64> {
-        self.end.map(|end| end - self.start + 1)
+        self.end
+            .and_then(|end| end.checked_sub(self.start)?.checked_add(1))
     }
 }
 

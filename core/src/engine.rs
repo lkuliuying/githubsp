@@ -134,7 +134,7 @@ pub(crate) fn plan_parts(
             (0..count)
                 .map(|index| {
                     let start = index * size;
-                    (start, Some(((index + 1) * size).min(total) - 1))
+                    (start, Some((index + 1).saturating_mul(size).min(total) - 1))
                 })
                 .collect()
         }
@@ -154,11 +154,7 @@ async fn report_cooldown(
     reporter: &Reporter,
 ) -> Result<()> {
     if let Some(wait) = error.retry_after {
-        // 极端等待值也不能溢出单调时钟；无法表达时保守冷却一年。
-        let now = Instant::now();
-        let deadline = now
-            .checked_add(wait)
-            .unwrap_or(now + Duration::from_secs(365 * 86400));
+        let deadline = Instant::now() + wait.min(network::MAX_COOLDOWN);
         reporter
             .emit(EngineUpdate::Cooldown(route.id.clone(), deadline))
             .await?;
@@ -347,16 +343,7 @@ impl Engine {
         let mut last_route = previous
             .as_ref()
             .map(|checkpoint| checkpoint.route_id.clone());
-        if let Some(checkpoint) = &previous {
-            if let Some(index) = candidates
-                .iter()
-                .position(|probe| can_resume(checkpoint, probe, expected.as_deref()))
-            {
-                // 已下载数据可以复用时，优先完成原线路，避免为短时测速结果丢弃进度。
-                let candidate = candidates.remove(index);
-                candidates.insert(0, candidate);
-            }
-        }
+        let mut forced_first = false;
         if let Some(index) = options
             .first_route
             .as_ref()
@@ -364,13 +351,32 @@ impl Engine {
         {
             let candidate = candidates.remove(index);
             candidates.insert(0, candidate);
+            forced_first = true;
         }
-        for probe in candidates {
+        while !candidates.is_empty() {
             if token.is_cancelled() {
                 return Err(DownloadError::cancelled());
             }
-            let (mut checkpoint, mut initial_hashers) = match previous.take() {
-                Some(mut checkpoint) if can_resume(&checkpoint, &probe, expected.as_deref()) => {
+            // 用户显式切换首选线路时优先尝试该线路；否则优先挑选能复用现有分片的候选，避免提前清空磁盘进度。
+            let pick_index = if std::mem::take(&mut forced_first) {
+                0
+            } else {
+                previous
+                    .as_ref()
+                    .filter(|c| c.downloaded() > 0)
+                    .and_then(|checkpoint| {
+                        candidates
+                            .iter()
+                            .position(|probe| can_resume(checkpoint, probe, expected.as_deref()))
+                    })
+                    .unwrap_or(0)
+            };
+            let probe = candidates.remove(pick_index);
+            let (mut checkpoint, mut initial_hashers) = match previous.as_ref() {
+                Some(checkpoint)
+                    if checkpoint.downloaded() > 0
+                        && can_resume(checkpoint, &probe, expected.as_deref()) =>
+                {
                     let checked = checkpoint.clone();
                     let work = workspace.clone();
                     let cancel = token.clone();
@@ -381,6 +387,7 @@ impl Engine {
                     .map_err(join_error)??
                     {
                         // 允许跨线路续传时，将检查点绑定到当前新线路并更新 ETag。
+                        let mut checkpoint = checkpoint.clone();
                         checkpoint.route_id = probe.route.id.clone();
                         checkpoint.etag = probe.etag.clone();
                         (checkpoint, Some(hashers.into_iter().map(Some).collect()))
@@ -400,6 +407,7 @@ impl Engine {
                 checkpoint.expected_sha256 = Some(expected.clone());
             }
             if checkpoint.downloaded() == 0 {
+                previous = None;
                 workspace.clear_parts()?;
             }
             crate::preflight::check_async(
@@ -439,7 +447,7 @@ impl Engine {
                     limiter: self.limiter.clone(),
                 };
                 let outcome = context.download(token.clone()).await;
-                match outcome {
+                let outcome = match outcome {
                     Ok(()) => {
                         reporter
                             .emit(EngineUpdate::Status(
@@ -454,7 +462,7 @@ impl Engine {
                         let publisher = reporter.clone();
                         let publish_checkpoint = shared.clone();
                         let runtime = tokio::runtime::Handle::current();
-                        let result = tokio::task::spawn_blocking(move || {
+                        tokio::task::spawn_blocking(move || {
                             work.assemble(&checked, &filename, &cancel, |publication| {
                                 runtime.block_on(publisher.update_checkpoint(
                                     &publish_checkpoint,
@@ -465,17 +473,26 @@ impl Engine {
                             })
                         })
                         .await
-                        .map_err(join_error)?;
-                        match result {
-                            Ok(file) => return Ok(file),
-                            Err(error) if error.kind == ErrorKind::Integrity => {
-                                failures.push(route_failure(&probe.route, &error));
-                                last_kind = error.kind;
-                                errors.push(format!("{}：{}", probe.route.name, error));
-                                break;
-                            }
-                            Err(error) => return Err(error),
-                        }
+                        .map_err(join_error)?
+                    }
+                    Err(error) => Err(error),
+                };
+                match outcome {
+                    Ok(file) => return Ok(file),
+                    Err(error) if error.kind == ErrorKind::Integrity => {
+                        let _ = workspace.clear_parts();
+                        previous = None;
+                        reporter
+                            .emit(EngineUpdate::Checkpoint(fresh_checkpoint(
+                                &probe,
+                                expected.clone(),
+                                self.connections.get(),
+                            )))
+                            .await?;
+                        failures.push(route_failure(&probe.route, &error));
+                        last_kind = error.kind;
+                        errors.push(format!("{}：{}", probe.route.name, error));
+                        break;
                     }
                     Err(error)
                         if matches!(
@@ -500,6 +517,10 @@ impl Engine {
                                 .retry_after
                                 .is_some_and(|duration| duration > Duration::from_secs(30))
                         {
+                            let latest = shared.lock().await;
+                            if latest.downloaded() > 0 {
+                                previous = Some(latest.clone());
+                            }
                             failures.push(route_failure(&probe.route, &error));
                             errors.push(format!("{}：{}", probe.route.name, error));
                             break;
@@ -680,6 +701,15 @@ impl Transfer {
                             .is_none_or(|wait| wait <= Duration::from_secs(15))
                         && !token.is_cancelled() =>
                 {
+                    {
+                        let checkpoint = self.checkpoint.lock().await;
+                        if checkpoint.parts[index].downloaded > 0
+                            && checkpoint.etag.is_none()
+                            && checkpoint.expected_sha256.is_none()
+                        {
+                            return Err(error);
+                        }
+                    }
                     let wait = error
                         .retry_after
                         .unwrap_or(self.network.retry_delay * (1 << local_attempt));

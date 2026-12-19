@@ -17,6 +17,14 @@ use windows_sys::Win32::{
 
 static ACTIVATE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
+pub fn normalize_path(value: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}").into()
+    } else {
+        value.strip_prefix(r"\\?\").unwrap_or(value).into()
+    }
+}
+
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
 }
@@ -27,22 +35,39 @@ pub struct Startup {
     pub state: githubsp_lib::relocation::State,
 }
 
-pub fn startup() -> Result<Startup, String> {
-    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    let explicit = if arguments.first().is_some_and(|a| a == "--restart-after") {
-        if arguments.len() != 2 {
-            return Err("重启参数无效".into());
-        }
-        let pid = arguments[1]
-            .to_str()
+fn startup_arguments(
+    arguments: &[std::ffi::OsString],
+    parent: &std::path::Path,
+) -> Result<(Option<u32>, Option<PathBuf>), String> {
+    let (pid, rest) = if arguments
+        .first()
+        .is_some_and(|arg| arg == "--restart-after")
+    {
+        let pid = arguments
+            .get(1)
+            .and_then(|arg| arg.to_str())
             .and_then(|v| v.parse::<u32>().ok())
             .filter(|p| *p != 0)
             .ok_or("重启进程标识无效")?;
-        wait_for_exit(pid)?;
-        None
+        (Some(pid), &arguments[2..])
     } else {
-        parse_arguments(arguments.into_iter())?
+        (None, arguments)
     };
+    let directory = parse_arguments(rest.iter().cloned())?.or_else(|| {
+        parent
+            .join("portable-mode.flag")
+            .is_file()
+            .then(|| parent.join("data"))
+    });
+    Ok((pid, directory))
+}
+
+pub fn startup(parent: &std::path::Path) -> Result<Startup, String> {
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let (pid, explicit) = startup_arguments(&arguments, parent)?;
+    if let Some(pid) = pid {
+        wait_for_exit(pid)?;
+    }
     resolve_directory(explicit, || {
         let default_directory = data_directory_default()?;
         let config_file = default_directory
@@ -104,14 +129,24 @@ pub(crate) fn wait_for_exit(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
-pub fn restart() -> Result<(), String> {
-    restart_executable(&std::env::current_exe().map_err(|e| e.to_string())?)
+pub fn restart(directory: Option<&std::path::Path>) -> Result<(), String> {
+    restart_executable(
+        &std::env::current_exe().map_err(|e| e.to_string())?,
+        directory,
+    )
 }
 
-fn restart_executable(executable: &std::path::Path) -> Result<(), String> {
+fn restart_executable(
+    executable: &std::path::Path,
+    directory: Option<&std::path::Path>,
+) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    std::process::Command::new(executable)
-        .args(["--restart-after", &std::process::id().to_string()])
+    let mut command = std::process::Command::new(executable);
+    command.args(["--restart-after", &std::process::id().to_string()]);
+    if let Some(directory) = directory {
+        command.arg("--data-dir").arg(directory);
+    }
+    command
         .creation_flags(0x08000000)
         .spawn()
         .map_err(|e| format!("自动重启失败，请重新打开程序：{e}"))?;
@@ -400,8 +435,31 @@ mod tests {
         assert!(Instance::acquire(&instance_id(root.path()).unwrap(), || {}).is_err());
         drop(guard);
         let _again = DirectoryLock::acquire(root.path()).unwrap();
-        assert!(restart_executable(&root.path().join("missing.exe")).is_err());
+        assert!(restart_executable(&root.path().join("missing.exe"), None).is_err());
         assert!(wait_for_exit(std::process::id()).is_err());
+    }
+
+    #[test]
+    fn restart_preserves_portable_and_explicit_data_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let mut args = vec!["--restart-after".into(), "123".into()];
+        assert_eq!(
+            startup_arguments(&args, root.path()).unwrap(),
+            (Some(123), None)
+        );
+        std::fs::write(root.path().join("portable-mode.flag"), []).unwrap();
+        assert_eq!(
+            startup_arguments(&args, root.path()).unwrap(),
+            (Some(123), Some(root.path().join("data")))
+        );
+        let isolated = root.path().join("独立目录");
+        args.extend(["--data-dir".into(), isolated.clone().into_os_string()]);
+        assert_eq!(
+            startup_arguments(&args, root.path()).unwrap(),
+            (Some(123), Some(isolated))
+        );
+        args.push("extra".into());
+        assert!(startup_arguments(&args, root.path()).is_err());
     }
 
     #[test]

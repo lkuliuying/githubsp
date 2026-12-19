@@ -20,6 +20,9 @@ pub struct Service {
     pub gate: RwLock<()>,
     pub migration_lock: Mutex<Option<crate::platform::DirectoryLock>>,
     pub closing: AtomicBool,
+    pub shutdown_failed: AtomicBool,
+    pub shutdown_done: AtomicBool,
+    pub agent_error: std::sync::OnceLock<String>,
     pub exit_ready: AtomicBool,
     pub agent_stop: watch::Sender<bool>,
 }
@@ -76,13 +79,17 @@ impl Service {
             gate: RwLock::new(()),
             migration_lock: Mutex::new(None),
             closing: AtomicBool::new(false),
+            shutdown_failed: AtomicBool::new(false),
+            shutdown_done: AtomicBool::new(false),
+            agent_error: std::sync::OnceLock::new(),
             exit_ready: AtomicBool::new(false),
             agent_stop,
         });
         if settings.agent.enabled {
             if let Err(error) = crate::agent::start(service.clone()) {
-                service.shutdown().await?;
-                return Err(error);
+                let message = format!("本机 Agent 接口启动失败，其他功能仍可使用：{error}");
+                crate::log::write("error", &message);
+                let _ = service.agent_error.set(message);
             }
         }
         Ok(service)
@@ -93,11 +100,25 @@ impl Service {
         self.agent_stop.send_replace(true);
         self.catalog.stop();
         self.library.stop();
-        self.manager
+        let result = self
+            .manager
             .shutdown()
             .await
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        self.shutdown_failed
+            .store(result.is_err(), Ordering::Release);
+        self.shutdown_done.store(true, Ordering::Release);
+        result
+    }
+
+    pub fn restart(&self) -> Result<(), String> {
+        if !self.shutdown_done.load(Ordering::Acquire) || self.exit_ready.load(Ordering::Acquire) {
+            return Err("请先等待服务停止并保存进度".into());
+        }
+        let directory = self.locations.is_none().then_some(self.directory.as_path());
+        crate::platform::restart(directory)
+            .inspect_err(|_| self.shutdown_failed.store(true, Ordering::Release))
     }
 }
 
@@ -105,16 +126,29 @@ impl Service {
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn host_records_failed_shutdown_for_subsequent_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let service = Service::start(root.path().into(), None).await.unwrap();
+        service.manager.shutdown().await.unwrap();
+        assert!(service.shutdown().await.is_err());
+        assert!(service.shutdown_done.load(Ordering::Acquire));
+        assert!(service.shutdown_failed.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
     async fn host_shutdown_flushes_settings_and_reopens_the_same_database() {
         let temporary = tempfile::tempdir().unwrap();
         let directory = temporary.path().to_owned();
         let service = Service::start(directory.clone(), None).await.unwrap();
+        assert!(service.restart().is_err());
         let mut settings = service.manager.snapshot().await.unwrap().settings;
         settings.limit_kib = 731;
         settings.reduce_motion = true;
         service.manager.settings(settings).await.unwrap();
         service.shutdown().await.unwrap();
         assert!(service.closing.load(Ordering::Acquire));
+        assert!(service.shutdown_done.load(Ordering::Acquire));
+        assert!(!service.shutdown_failed.load(Ordering::Acquire));
         drop(service);
         let reopened = Service::start(directory, None).await.unwrap();
         let snapshot = reopened.manager.snapshot().await.unwrap();

@@ -18,6 +18,14 @@ pub(super) struct RouteRuntime {
 }
 
 impl RouteRuntime {
+    pub(super) fn record_cooldown(&mut self, id: String, deadline: Instant) {
+        let deadline = deadline.min(Instant::now() + crate::network::MAX_COOLDOWN);
+        self.cooldowns
+            .entry(id)
+            .and_modify(|old| *old = (*old).max(deadline))
+            .or_insert(deadline);
+    }
+
     pub fn new(policy: RoutePolicy) -> Self {
         Self {
             policy,
@@ -486,15 +494,8 @@ impl Actor {
                     }
                     Err(error) => {
                         if let Some(wait) = error.retry_after {
-                            let now = Instant::now();
-                            let until = now
-                                .checked_add(wait)
-                                .unwrap_or(now + Duration::from_secs(365 * 86400));
-                            self.route_ux
-                                .cooldowns
-                                .entry(route.id)
-                                .and_modify(|old| *old = (*old).max(until))
-                                .or_insert(until);
+                            let until = Instant::now() + wait.min(crate::network::MAX_COOLDOWN);
+                            self.route_ux.record_cooldown(route.id, until);
                         }
                     }
                     _ => (),

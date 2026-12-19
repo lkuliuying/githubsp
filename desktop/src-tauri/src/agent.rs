@@ -33,7 +33,8 @@ static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 struct Envelope {
     version: u32,
     id: String,
-    request: Request,
+    #[serde(default)]
+    request: Value,
 }
 
 #[derive(Deserialize)]
@@ -133,9 +134,7 @@ struct Bridge {
 pub fn pipe_name(directory: &Path) -> Result<String, String> {
     let directory = std::fs::canonicalize(directory).map_err(|e| e.to_string())?;
     // 与 Node 客户端统一去掉 Windows 扩展路径前缀，并只折叠 ASCII 大小写。
-    let text = directory
-        .to_string_lossy()
-        .trim_start_matches(r"\\?\")
+    let text = crate::platform::normalize_path(&directory.to_string_lossy())
         .replace('/', "\\")
         .to_ascii_lowercase();
     Ok(format!(
@@ -253,6 +252,18 @@ pub fn start(service: Arc<Service>) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_request(input: &str) -> Result<(String, Request), Value> {
+    let invalid = || json!({"version":1,"ok":false,"error":"无效的 Agent 请求或协议版本"});
+    let envelope: Envelope = serde_json::from_str(input).map_err(|_| invalid())?;
+    if envelope.version != 1 || envelope.id.is_empty() || envelope.id.len() > 128 {
+        return Err(invalid());
+    }
+    let request = serde_json::from_value(envelope.request).map_err(
+        |_| json!({"version":1,"id":envelope.id,"ok":false,"error":"无效的 Agent 请求参数"}),
+    )?;
+    Ok((envelope.id, request))
+}
+
 async fn connection(client: NamedPipeServer, bridge: Arc<Bridge>) {
     let (read, mut write) = tokio::io::split(client);
     let mut input = String::new();
@@ -264,22 +275,19 @@ async fn connection(client: NamedPipeServer, bridge: Arc<Bridge>) {
     if !matches!(result, Ok(Ok(_))) || input.len() as u64 > MAX_REQUEST || !input.ends_with('\n') {
         return;
     }
-    let response = match serde_json::from_str::<Envelope>(&input) {
-        Ok(request)
-            if request.version == 1 && !request.id.is_empty() && request.id.len() <= 128 =>
-        {
+    let response = match parse_request(&input) {
+        Ok((id, request)) => {
             let result =
-                tokio::time::timeout(Duration::from_secs(90), bridge.dispatch(request.request))
-                    .await;
+                tokio::time::timeout(Duration::from_secs(90), bridge.dispatch(request)).await;
             match result {
-                Ok(Ok(value)) => json!({"version":1,"id":request.id,"ok":true,"result":value}),
-                Ok(Err(error)) => json!({"version":1,"id":request.id,"ok":false,"error":error}),
+                Ok(Ok(value)) => json!({"version":1,"id":id,"ok":true,"result":value}),
+                Ok(Err(error)) => json!({"version":1,"id":id,"ok":false,"error":error}),
                 Err(_) => {
-                    json!({"version":1,"id":request.id,"ok":false,"error":"操作超时；创建请求可能已接受，请使用原请求键查询，勿盲目重新建任务"})
+                    json!({"version":1,"id":id,"ok":false,"error":"操作超时；创建请求可能已接受，请使用原请求键查询，勿盲目重新建任务"})
                 }
             }
         }
-        _ => json!({"version":1,"ok":false,"error":"无效的 Agent 请求或协议版本"}),
+        Err(error) => error,
     };
     let Ok(mut bytes) = serde_json::to_vec(&response) else {
         return;
@@ -759,6 +767,32 @@ impl Bridge {
 mod tests {
     use super::*;
     #[test]
+    fn malformed_parameters_keep_request_id() {
+        let Err(error) =
+            parse_request(r#"{"version":1,"id":"match","request":{"op":"tasks","page":"oops"}}"#)
+        else {
+            panic!()
+        };
+        assert_eq!(
+            error,
+            json!({"version":1,"id":"match","ok":false,"error":"无效的 Agent 请求参数"})
+        );
+        assert!(parse_request(r#"{"version":1,"id":"ok","request":{"op":"status"}}"#).is_ok());
+    }
+
+    #[test]
+    fn windows_paths_keep_drive_and_unc_identity() {
+        use crate::platform::normalize_path;
+        assert_eq!(normalize_path(r"\\?\C:\GitHubSP\data"), r"C:\GitHubSP\data");
+        assert_eq!(normalize_path(r"C:\GitHubSP\data"), r"C:\GitHubSP\data");
+        assert_eq!(
+            normalize_path(r"\\?\UNC\server\share\dir"),
+            r"\\server\share\dir"
+        );
+        assert_eq!(normalize_path(r"\\server\share\dir"), r"\\server\share\dir");
+    }
+
+    #[test]
     fn allowed_roots_use_components_and_reject_siblings() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("downloads");
@@ -779,5 +813,15 @@ mod tests {
         let name = pipe_name(temp.path()).unwrap();
         let _first = pipe(&name, true).unwrap();
         assert!(pipe(&name, true).is_err());
+        let store = githubsp_lib::store::Store::open(&temp.path().join("tasks.sqlite3")).unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.agent.enabled = true;
+        settings.agent.allowed_directories.push(temp.path().into());
+        store.set_json("preferences", &settings).unwrap();
+        store.close().unwrap();
+        let service = Service::start(temp.path().into(), None).await.unwrap();
+        assert!(service.agent_error.get().is_some());
+        assert!(service.manager.snapshot().await.is_ok());
+        service.shutdown().await.unwrap();
     }
 }

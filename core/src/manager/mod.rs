@@ -89,6 +89,7 @@ mod diagnostic_tests {
         let (finished_tx, finished_rx) = mpsc::unbounded_channel();
         Actor {
             store: Store::open(path).unwrap(),
+            readers: reads::Readers::new(path),
             records: Vec::new(),
             total_tasks: 0,
             completed_tasks: 0,
@@ -360,11 +361,11 @@ impl Manager {
         let (total_tasks, completed_tasks) = store.counts()?;
         let last_directory = store.last_directory()?;
         let settings = store.settings()?;
-        let ledger = store
-            .get_json::<crate::update_center::Ledger>("update_ledger")?
-            .unwrap_or_default();
-        ledger.validate()?;
-        store.set_json("update_ledger", &ledger)?;
+        if let Some(ledger) = store.get_json::<crate::update_center::Ledger>("update_ledger")? {
+            ledger.validate()?;
+        } else {
+            store.set_json("update_ledger", &crate::update_center::Ledger::default())?;
+        }
         let favorites = store.favorites()?;
         let mut watch_state: WatchState = match store.get_json("watch_state") {
             Ok(value) => value.unwrap_or_default(),
@@ -412,7 +413,9 @@ impl Manager {
         let (sender, receiver) = mpsc::channel(32);
         let (progress_tx, progress_rx) = mpsc::channel(64);
         let (finished_tx, finished_rx) = mpsc::unbounded_channel();
+        let readers = reads::Readers::new(path);
         let actor = Actor {
+            readers: readers.clone(),
             store,
             records,
             total_tasks,
@@ -451,7 +454,7 @@ impl Manager {
         Ok(Self {
             sender,
             token,
-            readers: reads::Readers::new(path),
+            readers,
         })
     }
 
@@ -493,9 +496,7 @@ impl Manager {
         self.token.cancel();
         self.readers.stop();
         // 先让写入方停止调度并保存进度，不能让慢读取推迟退出请求。
-        let saved = self.request(Operation::Shutdown).await;
-        self.readers.shutdown().await?;
-        saved
+        self.request(Operation::Shutdown).await
     }
     pub async fn task(&self, id: String) -> Result<Task> {
         let snapshot = self.snapshot().await?;
@@ -827,6 +828,7 @@ impl ExecutionTime {
 }
 
 struct Actor {
+    readers: Arc<reads::Readers>,
     store: Store,
     records: Vec<StoredTask>,
     total_tasks: usize,
@@ -968,11 +970,14 @@ impl Actor {
                 }
             }
             if self.closing && self.actives.is_empty() && self.diagnostic.is_none() {
+                if let Err(error) = self.readers.shutdown().await {
+                    self.error.get_or_insert_with(|| error.to_string());
+                }
                 let snapshot = self.snapshot();
                 let close_error = self.store.close().err().map(|error| error.to_string());
                 for waiter in self.shutdown_waiters.drain(..) {
                     let result =
-                        if let Some(error) = close_error.as_ref().or(snapshot.error.as_ref()) {
+                        if let Some(error) = snapshot.error.as_ref().or(close_error.as_ref()) {
                             Err(DownloadError::new(ErrorKind::Storage, error))
                         } else {
                             Ok(snapshot.clone())
@@ -1146,7 +1151,8 @@ impl Actor {
     }
 
     fn fail_storage(&mut self, error: &DownloadError) {
-        self.error = Some(format!("任务状态无法可靠保存，已停止调度：{error}"));
+        self.error
+            .get_or_insert_with(|| format!("任务状态无法可靠保存，已停止调度：{error}"));
         self.cancel_suggestion("任务状态无法可靠保存");
         for active in self.actives.values() {
             active.token.cancel();
@@ -1182,13 +1188,8 @@ impl Actor {
             return;
         }
         if matches!(request.operation, Operation::Shutdown) {
-            let result = self.begin_shutdown();
-            match result {
-                Ok(()) => self.shutdown_waiters.push(request.reply),
-                Err(error) => {
-                    let _ = request.reply.send(Err(error));
-                }
-            }
+            self.begin_shutdown();
+            self.shutdown_waiters.push(request.reply);
             return;
         }
         if self.closing || self.error.is_some() {

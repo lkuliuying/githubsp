@@ -32,13 +32,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if runtime.join("msedgewebview2.exe").is_file() {
         std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", runtime);
     }
-    let startup = if std::env::args_os().len() == 1 && parent.join("portable-mode.flag").is_file() {
-        platform::resolve_directory(Some(parent.join("data")), || {
-            Err("随身数据模式不读取正式位置".into())
-        })?
-    } else {
-        platform::startup()?
-    };
+    let startup = platform::startup(parent)?;
     let locations = startup.locations.clone();
     let result = run_with_startup(startup);
     if let (Err(error), Some(locations)) = (&result, locations) {
@@ -155,11 +149,14 @@ fn run_with_startup(startup: platform::Startup) -> Result<(), Box<dyn std::error
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                let state = window.state::<Arc<Service>>();
+                if commands::exit_if_failed(window.app_handle(), &state) {
+                    return;
+                }
                 if window.label() == "notice" {
                     let _ = window.hide();
                     return;
                 }
-                let state = window.state::<Arc<Service>>();
                 if state
                     .state
                     .borrow()

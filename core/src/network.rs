@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 pub const PROBE_BYTES: u64 = 512 * 1024;
+pub(crate) const MAX_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 /// 测速时至少收到这么多数据，才用部分样本估算速度。
 pub const PROBE_MIN_SAMPLE: u64 = 16 * 1024;
 
@@ -349,6 +350,7 @@ impl Network {
         token: &CancellationToken,
     ) -> Result<Probe> {
         let started = Instant::now();
+        let deadline = tokio::time::Instant::now() + self.probe_timeout;
         let work = async {
             let mut response = self
                 .client
@@ -394,12 +396,17 @@ impl Network {
                 }
                 total = Some(metadata.size);
             }
+            if total.is_some_and(|size| size > i64::MAX as u64) {
+                return Err(protocol("文件大小超出支持范围"));
+            }
             let etag = strong_etag(&response);
             let html_type = is_html_type(&response);
             let mut sample = Vec::new();
             // 慢速网络读不满 512 KB 时，用已收到的数据估算速度，避免所有线路都被判为超时。
-            // 从收到响应头开始计时，响应头本身较慢的线路不受影响。
-            let read_until = tokio::time::Instant::now() + self.probe_timeout.mul_f32(0.7);
+            // 给外层超时留出处理样本的时间，响应头也占用探测预算。
+            let reserve = Duration::from_millis(250).min(self.probe_timeout / 10);
+            let read_until = (tokio::time::Instant::now() + self.probe_timeout.mul_f32(0.7))
+                .min(deadline - reserve);
             let mut partial = false;
             while sample.len() < PROBE_BYTES as usize {
                 let chunk = match tokio::time::timeout_at(read_until, response.chunk()).await {
@@ -433,7 +440,7 @@ impl Network {
         };
         tokio::select! {
             _ = token.cancelled() => Err(DownloadError::cancelled()),
-            result = tokio::time::timeout(self.probe_timeout, work) => result.map_err(|_| DownloadError::new(ErrorKind::Network, "线路探测超时"))?,
+            result = tokio::time::timeout_at(deadline, work) => result.map_err(|_| DownloadError::new(ErrorKind::Network, "线路探测超时"))?,
         }
     }
 }
@@ -588,6 +595,21 @@ pub fn check_encoding(response: &Response) -> Result<()> {
     Ok(())
 }
 
+fn retry_after(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    let delay = value
+        .parse::<u64>()
+        .ok()
+        .map(Duration::from_secs)
+        .or_else(|| {
+            httpdate::parse_http_date(value)
+                .ok()?
+                .duration_since(SystemTime::now())
+                .ok()
+        })?;
+    Some(delay.min(MAX_COOLDOWN))
+}
+
 pub fn check_status(response: &Response) -> Result<()> {
     let status = response.status();
     if matches!(status, StatusCode::OK | StatusCode::PARTIAL_CONTENT) {
@@ -620,18 +642,7 @@ pub fn check_status(response: &Response) -> Result<()> {
         .headers()
         .get(header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| {
-            value
-                .parse::<u64>()
-                .ok()
-                .map(Duration::from_secs)
-                .or_else(|| {
-                    httpdate::parse_http_date(value)
-                        .ok()?
-                        .duration_since(SystemTime::now())
-                        .ok()
-                })
-        });
+        .and_then(retry_after);
     Err(error)
 }
 
@@ -665,6 +676,13 @@ pub fn protocol(message: impl Into<String>) -> DownloadError {
 #[cfg(test)]
 mod checksum_tests {
     use super::*;
+
+    #[test]
+    fn caps_excessive_retry_after() {
+        for header in [" 8640000 ", "Thu, 01 Jan 2099 00:00:00 GMT"] {
+            assert_eq!(retry_after(header), Some(MAX_COOLDOWN));
+        }
+    }
 
     #[tokio::test]
     async fn checksum_timeout_preserves_release_asset_metadata() {

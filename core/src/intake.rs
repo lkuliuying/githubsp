@@ -183,24 +183,39 @@ pub async fn create_batch(
     route: Option<String>,
 ) -> Result<BatchResult> {
     validate_count(&urls)?;
-    let mut items = Vec::new();
-    for input in urls {
-        let result = async {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let resolved = stream::iter(urls)
+        .map(|input| async move {
             let direct = parse_release_url(&input).ok();
-            let (url, asset) = match direct {
+            let result = match direct {
                 Some(source) => {
-                    let asset = tokio::time::timeout(
-                        std::time::Duration::from_secs(2),
-                        catalog.resolve(&input),
-                    )
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .and_then(|(_, asset)| asset);
-                    (source.url.to_string(), asset)
+                    let until = deadline
+                        .min(tokio::time::Instant::now() + std::time::Duration::from_secs(2));
+                    let asset = tokio::time::timeout_at(until, catalog.resolve(&input))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .and_then(|(_, asset)| asset);
+                    Ok((source.url.to_string(), asset))
                 }
-                None => catalog.resolve(&input).await?,
+                None => tokio::time::timeout_at(deadline, catalog.resolve(&input))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(DownloadError::new(
+                            ErrorKind::Network,
+                            "批量解析附件超时，请稍后重试",
+                        ))
+                    }),
             };
+            (input, result)
+        })
+        .buffered(8)
+        .collect::<Vec<_>>()
+        .await;
+    let mut items = Vec::new();
+    for (input, resolved) in resolved {
+        let result = async {
+            let (url, asset) = resolved?;
             let options = CreateOptions {
                 asset_id: asset.as_ref().map(|a| a.id),
                 size: asset.as_ref().map(|a| a.size),

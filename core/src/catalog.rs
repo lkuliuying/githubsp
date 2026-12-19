@@ -284,17 +284,31 @@ impl Catalog {
                 .get(header::RETRY_AFTER)
                 .and_then(|v| v.to_str().ok())
                 .map(retry_delay_ms);
-            let exhausted = response
-                .headers()
-                .get("x-ratelimit-remaining")
-                .is_some_and(|v| v == "0");
-            let rate_delay = if matches!(
-                status,
-                StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN
-            ) || retry_after.is_some()
+            let exhausted = remaining == Some(0);
+            let secondary =
+                if status == StatusCode::FORBIDDEN && !exhausted && retry_after.is_none() {
+                    let mut body = Vec::new();
+                    while body.len() < 16 * 1024 {
+                        let Some(chunk) = response.chunk().await? else {
+                            break;
+                        };
+                        body.extend_from_slice(&chunk[..chunk.len().min(16 * 1024 - body.len())]);
+                    }
+                    let message = String::from_utf8_lossy(&body).to_ascii_lowercase();
+                    message.contains("secondary rate limit")
+                        || message.contains("abuse detection")
+                        || message.contains("abuse rate limit")
+                } else {
+                    false
+                };
+            let rate_delay = if status == StatusCode::TOO_MANY_REQUESTS
+                || secondary
+                || retry_after.is_some()
                 || exhausted
             {
-                let reset = reset_at.map(|v| v.saturating_sub(now_ms()));
+                let reset = reset_at
+                    .filter(|_| exhausted)
+                    .map(|v| v.saturating_sub(now_ms()));
                 Some(retry_after.or(reset).unwrap_or(60_000).max(1_000))
             } else {
                 None
@@ -321,6 +335,12 @@ impl Catalog {
                     return Err(rate_error(delay));
                 }
             }
+            if status == StatusCode::FORBIDDEN {
+                return Err(DownloadError::new(
+                    ErrorKind::Permission,
+                    "访问 GitHub 接口被拒绝，请检查仓库权限或令牌权限",
+                ));
+            }
             if status == StatusCode::NOT_MODIFIED {
                 return Ok(Outcome::NotModified);
             }
@@ -332,7 +352,11 @@ impl Catalog {
             }
             if !status.is_success() {
                 return Err(DownloadError::new(
-                    ErrorKind::Network,
+                    if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT {
+                        ErrorKind::Network
+                    } else {
+                        ErrorKind::Protocol
+                    },
                     format!(
                         "GitHub 官方接口返回 HTTP {}，标准附件直链仍可尝试下载",
                         status.as_u16()
@@ -500,10 +524,10 @@ impl Catalog {
                     .await?,
                 false,
             ),
-            Resource::Repository(_) if page > 0 => (
+            Resource::Repository(_) if page > 0 || include_prerelease => (
                 self.get(
                     &["repos", owner, repo, "releases"],
-                    &[("per_page", "10".into()), ("page", page.to_string())],
+                    &[("per_page", "10".into()), ("page", page.max(1).to_string())],
                 )
                 .await?,
                 true,

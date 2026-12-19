@@ -159,6 +159,9 @@ impl Actor {
                 return Ok(());
             }
             Action::Resume if record.task.status.resumable() => {
+                if record.task.verification == Verification::Failed {
+                    record.task.verification = Verification::Pending;
+                }
                 record.task.status = TaskStatus::Queued;
                 record.task.error = None;
                 record.task.details.failure = None;
@@ -185,9 +188,7 @@ impl Actor {
                         | TaskStatus::WaitingNetwork
                 ) =>
             {
-                if let Err(error) = Workspace::new(&record.task.directory, id)
-                    .and_then(|workspace| workspace.cleanup())
-                {
+                if let Err(error) = Workspace::cleanup_if_exists(&record.task.directory, id) {
                     if record.task.status == TaskStatus::WaitingNetwork {
                         record.task.status = TaskStatus::Failed;
                         record.task.error =
@@ -238,7 +239,7 @@ impl Actor {
                 phase: "recovering".into(),
                 attempt: 0,
                 max_attempts: 0,
-                reason: "正在重新检测线路；满足续传条件时保留进度，换线时从头下载".into(),
+                reason: "正在重新检测线路，满足续传条件时保留进度".into(),
                 retry_in_ms: 0,
             });
         }
@@ -322,11 +323,7 @@ impl Actor {
         let mut record = self.records[index].clone();
         match update {
             EngineUpdate::Cooldown(id, deadline) => {
-                self.route_ux
-                    .cooldowns
-                    .entry(id)
-                    .and_modify(|old| *old = (*old).max(deadline))
-                    .or_insert(deadline);
+                self.route_ux.record_cooldown(id, deadline);
                 return Ok(());
             }
             EngineUpdate::DataReceived => {
@@ -530,9 +527,7 @@ impl Actor {
                 record.task.details.completed_at = Some(now_ms());
                 record.task.details.failure = None;
                 self.persist(index, record.clone())?;
-                match Workspace::new(&record.task.directory, &active.id)
-                    .and_then(|workspace| workspace.cleanup())
-                {
+                match Workspace::cleanup_if_exists(&record.task.directory, &active.id) {
                     Ok(()) => {
                         record.checkpoint = None;
                         self.persist(index, record)?;
@@ -545,9 +540,7 @@ impl Actor {
                 return Ok(());
             }
             Err(_) if matches!(active.stop, Some(Action::Cancel)) => {
-                match Workspace::new(&record.task.directory, &active.id)
-                    .and_then(|workspace| workspace.cleanup())
-                {
+                match Workspace::cleanup_if_exists(&record.task.directory, &active.id) {
                     Ok(()) => {
                         record.task.status = TaskStatus::Cancelled;
                         record.checkpoint = None;
@@ -581,6 +574,8 @@ impl Actor {
                     record.task.details.route_failures = error.route_failures.clone();
                 }
                 if error.kind == ErrorKind::Integrity {
+                    record.checkpoint = None;
+                    record.task.downloaded = 0;
                     record.task.verification = Verification::Failed;
                 }
                 record.task.error = Some(error.to_string());
@@ -592,7 +587,8 @@ impl Actor {
         self.persist(index, record)
     }
 
-    pub(super) fn begin_shutdown(&mut self) -> Result<()> {
+    pub(super) fn begin_shutdown(&mut self) {
+        self.closing = true;
         self.cancel_suggestion("应用正在退出，本次换线未执行");
         for index in 0..self.records.len() {
             if matches!(
@@ -603,21 +599,78 @@ impl Actor {
                 record.task.status = TaskStatus::Paused;
                 self.clear_recovery(&record.task.id);
                 record.task.details.retry_info = None;
-                self.persist(index, record)?;
+                if let Err(error) = self.persist(index, record) {
+                    self.fail_storage(&error);
+                }
             }
         }
         let active_ids: Vec<String> = self.actives.keys().cloned().collect();
         for id in active_ids {
-            self.action(&id, Action::Pause)?;
+            if let Err(error) = self.action(&id, Action::Pause) {
+                self.fail_storage(&error);
+            }
         }
-        self.closing = true;
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shutdown_drains_active_worker_even_when_pause_cannot_be_saved() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tasks.sqlite3");
+        let mut actor = super::super::diagnostic_tests::actor(&path);
+        let (_sender, receiver) = mpsc::channel(1);
+        actor.receiver = receiver;
+        for name in ["first", "second"] {
+            actor
+                .create(
+                    format!("https://github.com/test/repo/releases/download/v1/{name}.bin"),
+                    root.path().into(),
+                    CreateOptions::default(),
+                )
+                .unwrap();
+        }
+        assert!(actor.start_next().unwrap());
+        let token = actor.actives.values().next().unwrap().token.clone();
+        rusqlite::Connection::open(&path).unwrap().execute_batch(
+            "CREATE TRIGGER fail_pause BEFORE UPDATE ON tasks BEGIN SELECT RAISE(FAIL,'pause rejected'); END;"
+        ).unwrap();
+        actor.error = Some("原有存储错误".into());
+        let (reply, receive) = oneshot::channel();
+        actor.handle(Request {
+            operation: Operation::Shutdown,
+            reply,
+        });
+        assert!(actor.closing && token.is_cancelled());
+        tokio::time::timeout(Duration::from_secs(3), actor.run())
+            .await
+            .unwrap();
+        assert_eq!(receive.await.unwrap().unwrap_err().message, "原有存储错误");
+        assert!(!root.path().join("tasks.sqlite3-wal").exists());
+    }
+
+    #[tokio::test]
+    async fn cancelled_task_can_be_removed_after_directory_disappears() {
+        let root = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        let mut actor = super::super::diagnostic_tests::actor(&root.path().join("tasks.sqlite3"));
+        actor
+            .create(
+                DEFAULT_DIAGNOSTIC_URL.into(),
+                downloads.path().into(),
+                CreateOptions::default(),
+            )
+            .unwrap();
+        let id = actor.records[0].task.id.clone();
+        actor.action(&id, Action::Pause).unwrap();
+        downloads.close().unwrap();
+        actor.action(&id, Action::Cancel).unwrap();
+        actor.action(&id, Action::Remove).unwrap();
+        assert!(actor.store.task(&id).unwrap().is_none());
+    }
 
     #[tokio::test]
     async fn pause_after_resume_while_pausing_keeps_task_paused() {

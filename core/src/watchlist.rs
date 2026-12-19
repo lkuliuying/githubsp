@@ -144,6 +144,14 @@ pub fn export(favorites: &[Favorite], state: &WatchState, global_auto: bool) -> 
     }
 }
 pub fn write_file(manifest: &Manifest, target: &Path) -> Result<()> {
+    save_file(manifest, target, false)
+}
+
+pub fn write_file_overwrite(manifest: &Manifest, target: &Path) -> Result<()> {
+    save_file(manifest, target, true)
+}
+
+fn save_file(manifest: &Manifest, target: &Path, overwrite: bool) -> Result<()> {
     use std::io::Write;
     if !target.is_absolute() {
         return Err(DownloadError::new(
@@ -157,9 +165,12 @@ pub fn write_file(manifest: &Manifest, target: &Path) -> Result<()> {
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     temporary.write_all(&serde_json::to_vec_pretty(manifest)?)?;
     temporary.as_file().sync_all()?;
-    temporary
-        .persist_noclobber(target)
-        .map_err(|error| DownloadError::from(error.error))?;
+    if overwrite {
+        temporary.persist(target)
+    } else {
+        temporary.persist_noclobber(target)
+    }
+    .map_err(|error| DownloadError::from(error.error))?;
     Ok(())
 }
 pub fn preview(

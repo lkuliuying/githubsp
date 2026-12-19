@@ -43,7 +43,7 @@ impl Workspace {
                 let mut owner = OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .open(workspace.path.join("owner"))?;
+                    .open(file_path(&workspace.path.join("owner")))?;
                 owner.write_all(id.as_bytes())?;
                 owner.sync_all()?;
             }
@@ -59,7 +59,10 @@ impl Workspace {
         let metadata = fs::symlink_metadata(&self.path)?;
         if metadata.file_type().is_symlink()
             || !metadata.is_dir()
-            || dunce::canonicalize(&self.path)?.parent() != Some(self.directory.as_path())
+            || fs::canonicalize(&self.path)?
+                .parent()
+                .map(dunce::simplified)
+                != Some(self.directory.as_path())
         {
             return Err(DownloadError::new(
                 ErrorKind::Io,
@@ -104,6 +107,27 @@ impl Workspace {
             }
         }
         Ok(())
+    }
+
+    pub fn cleanup_if_exists(directory: &Path, id: &str) -> Result<()> {
+        uuid::Uuid::parse_str(id)
+            .map_err(|_| DownloadError::new(ErrorKind::InvalidInput, "无效任务标识"))?;
+        let name = format!(".githubsp-{id}");
+        for path in [directory, &directory.join(&name)] {
+            if let Err(error) = fs::symlink_metadata(path) {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    return Ok(());
+                }
+                return Err(error.into());
+            }
+        }
+        let directory = dunce::canonicalize(directory)?;
+        Self {
+            path: directory.join(name),
+            directory,
+            id: id.to_owned(),
+        }
+        .cleanup()
     }
 
     pub fn cleanup(&self) -> Result<()> {
@@ -162,7 +186,7 @@ impl Workspace {
             if !path.exists() || fs::metadata(&path)?.len() < part.downloaded {
                 return Ok(None);
             }
-            let mut file = File::open(path)?;
+            let mut file = File::open(file_path(&path))?;
             let mut remaining = part.downloaded;
             let mut buffer = vec![0; 256 * 1024];
             while remaining > 0 {
@@ -208,7 +232,7 @@ impl Workspace {
                 ));
             }
             let part_path = self.part(0)?;
-            let mut file = File::open(&part_path)?;
+            let mut file = File::open(file_path(&part_path))?;
             if file.metadata()?.len() != part.downloaded {
                 return Err(DownloadError::new(
                     ErrorKind::Integrity,
@@ -288,7 +312,7 @@ impl Workspace {
         let mut output = tempfile::Builder::new()
             .prefix("assembly-")
             .suffix(".tmp")
-            .tempfile_in(&self.path)?;
+            .tempfile_in(file_path(&self.path))?;
         let mut hasher = Sha256::new();
         let mut size = 0_u64;
         let mut buffer = vec![0; 256 * 1024];
@@ -302,7 +326,7 @@ impl Workspace {
                     "分片尚未完整，不能生成最终文件",
                 ));
             }
-            let mut file = File::open(self.part(index)?)?;
+            let mut file = File::open(file_path(&self.part(index)?))?;
             if file.metadata()?.len() != part.downloaded {
                 return Err(DownloadError::new(
                     ErrorKind::Integrity,
@@ -367,7 +391,7 @@ impl Workspace {
             if token.is_cancelled() {
                 return Err(DownloadError::cancelled());
             }
-            match output.persist_noclobber(&path) {
+            match output.persist_noclobber(file_path(&path)) {
                 Ok(_) => {
                     return Ok(DownloadedFile {
                         path,
@@ -405,7 +429,7 @@ impl Workspace {
         {
             return Ok(None);
         }
-        let mut file = File::open(&publication.path)?;
+        let mut file = File::open(file_path(&publication.path))?;
         let mut hasher = Sha256::new();
         let mut buffer = vec![0; 256 * 1024];
         loop {
@@ -430,12 +454,46 @@ impl Workspace {
     }
 }
 
+fn file_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::path::{Component, Prefix};
+        if path.as_os_str().encode_wide().count() >= 248 {
+            if let Some(Component::Prefix(prefix)) = path.components().next() {
+                match prefix.kind() {
+                    Prefix::Disk(_) if path.is_absolute() => {
+                        let mut value = std::ffi::OsString::from(r"\\?\");
+                        value.push(path);
+                        return PathBuf::from(value).into();
+                    }
+                    Prefix::UNC(server, share) => {
+                        let mut value = PathBuf::from(r"\\?\UNC").join(server).join(share);
+                        value.extend(path.components().skip(2));
+                        return value.into();
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    path.into()
+}
+
 #[cfg(windows)]
 fn move_noclobber(source: &Path, target: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-    let src: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let dst: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    let src: Vec<u16> = file_path(source)
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let dst: Vec<u16> = file_path(target)
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
     // flags = 0 不覆盖已存在目标；若目标已存在，Windows 返回 ERROR_ALREADY_EXISTS (183)。
     let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) };
     if ok != 0 {
@@ -480,6 +538,30 @@ pub fn collision_name(filename: &str, suffix: u32) -> String {
 #[cfg(test)]
 mod collision_tests {
     use super::collision_name;
+
+    #[test]
+    #[cfg(windows)]
+    fn long_paths_preserve_local_and_unc_roots() {
+        use std::path::Path;
+        let suffix = "目录\\".repeat(100);
+        for (input, expected) in [
+            (r"C:\short".to_owned(), r"C:\short".to_owned()),
+            (format!(r"C:\{suffix}a"), format!(r"\\?\C:\{suffix}a")),
+            (
+                format!(r"\\server\share\{suffix}a"),
+                format!(r"\\?\UNC\server\share\{suffix}a"),
+            ),
+        ] {
+            assert_eq!(
+                super::file_path(Path::new(&input)).as_ref(),
+                Path::new(&expected)
+            );
+            assert_eq!(
+                super::file_path(Path::new(&expected)).as_ref(),
+                Path::new(&expected)
+            );
+        }
+    }
 
     #[test]
     fn preserves_compound_tar_extensions() {

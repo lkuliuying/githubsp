@@ -33,6 +33,16 @@ impl Resource {
     }
 }
 
+// URL 解析会先折叠点段，可能把无效的版本地址变成有效的仓库地址。
+fn has_dot_segment(raw: &str) -> bool {
+    raw.split('/').any(|segment| {
+        matches!(
+            percent_decode_str(segment).decode_utf8().as_deref(),
+            Ok("." | "..")
+        )
+    })
+}
+
 pub fn parse_resource(input: &str) -> Result<Resource> {
     if let Ok(source) = parse_release_url(input) {
         return Ok(Resource::Asset(source.url.to_string()));
@@ -44,7 +54,11 @@ pub fn parse_resource(input: &str) -> Result<Resource> {
         )
     };
     let raw = input.trim().trim_end_matches('/');
-    if raw.len() > 8192 || raw.chars().any(char::is_control) || raw.contains('\\') {
+    if raw.len() > 8192
+        || has_dot_segment(raw)
+        || raw.chars().any(char::is_control)
+        || raw.contains('\\')
+    {
         return Err(invalid());
     }
     let url = Url::parse(raw).map_err(|_| invalid())?;
@@ -68,7 +82,7 @@ pub fn parse_resource(input: &str) -> Result<Resource> {
                 .map_err(|_| invalid())
         })
         .collect::<Result<_>>()?;
-    if parts.len() < 2 {
+    if parts.len() < 2 || parts[0].contains('.') {
         return Err(invalid());
     }
     for part in &parts[..2] {
@@ -121,7 +135,11 @@ pub(crate) fn parse_asset_location(input: &str) -> Result<ReleaseSource> {
         )
     };
     let raw = input.trim();
-    if raw.len() > 8192 || raw.chars().any(char::is_control) || raw.contains('\\') {
+    if raw.len() > 8192
+        || has_dot_segment(raw)
+        || raw.chars().any(char::is_control)
+        || raw.contains('\\')
+    {
         return Err(invalid());
     }
     let mut url = Url::parse(raw).map_err(|_| invalid())?;
@@ -160,7 +178,7 @@ pub(crate) fn parse_asset_location(input: &str) -> Result<ReleaseSource> {
             return Err(invalid());
         }
     }
-    if tag.is_empty() || tag.chars().any(char::is_control) {
+    if owner.contains('.') || tag.is_empty() || tag.chars().any(char::is_control) {
         return Err(invalid());
     }
     url.path_segments_mut()
