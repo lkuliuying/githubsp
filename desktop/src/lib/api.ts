@@ -1,9 +1,9 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useRef, useSyncExternalStore } from "react";
-import type { Bootstrap, Snapshot } from "./model";
+import type { Bootstrap, Snapshot, InstalledApp, InstallJob, StoreIndexResponse } from "./model";
 
-export type View = "queue" | "new" | "software" | "settings";
+export type View = "store" | "queue" | "new" | "software" | "settings";
 
 export type Message = {
   id: number;
@@ -19,9 +19,17 @@ export interface WorkspaceState {
   message: Message | null;
   view: View;
   connected: boolean;
+  storeData: StoreIndexResponse | null;
+  storeError: string | null;
+  installJobs: InstallJob[];
+  installedApps: InstalledApp[];
 }
 
-let state: WorkspaceState = {
+const initialState: WorkspaceState = {
+  storeData: null,
+  storeError: null,
+  installJobs: [],
+  installedApps: [],
   info: null,
   snapshot: null,
   error: null,
@@ -29,6 +37,11 @@ let state: WorkspaceState = {
   view: "queue",
   connected: false,
 };
+
+let state = initialState;
+let navigated = false;
+let catalogRevision = 0;
+let installedRevision = 0;
 
 const listeners = new Set<() => void>();
 
@@ -95,6 +108,7 @@ const navigationBlocks = new Set<symbol>();
 let pendingView: View | null = null;
 
 export function navigate(view: View) {
+  navigated = true;
   if (navigationBlocks.size) {
     pendingView = view;
     return;
@@ -174,14 +188,10 @@ export function acceptSnapshot(snapshot: Snapshot) {
 
 /** 仅用于测试重置外部 store。 */
 export function resetWorkspaceForTests() {
-  state = {
-    info: null,
-    snapshot: null,
-    error: null,
-    message: null,
-    view: "queue",
-    connected: false,
-  };
+  state = initialState;
+  navigated = false;
+  catalogRevision++;
+  installedRevision++;
   navigationBlocks.clear();
   pendingView = null;
 }
@@ -208,6 +218,42 @@ export async function request<T = unknown>(
   )
     acceptSnapshot(nested);
   return value;
+}
+
+export async function refreshInstalledApps() {
+  const revision = ++installedRevision;
+  try {
+    const installedApps = await request<InstalledApp[]>("installedApps");
+    if (revision === installedRevision) update({ installedApps });
+  } catch (error) {
+    if (revision === installedRevision) notify(String(error), "error");
+  }
+}
+
+function acceptJobs(installJobs: InstallJob[]) {
+  const completed = installJobs.some(job => job.stage === "completed" &&
+    !state.installJobs.some(old => old.taskId === job.taskId && old.stage === job.stage && old.updatedAt === job.updatedAt));
+  update({ installJobs });
+  if (completed) void refreshInstalledApps();
+}
+
+export async function refreshStore(forceRefresh = false, signal?: AbortSignal) {
+  const revision = ++catalogRevision;
+  const before = installedRevision;
+  const jobs = state.installJobs;
+  try {
+    const storeData = await request<StoreIndexResponse>("storeIndex", { forceRefresh });
+    if (signal?.aborted || revision !== catalogRevision) return;
+    // 刷新目录可能耗时很长，期间的安装事件优先。
+    update({
+      storeData, storeError: storeData.refreshError,
+      ...(before === installedRevision && { installedApps: storeData.installedApps }),
+      ...(jobs === state.installJobs && { installJobs: storeData.installJobs }),
+    });
+    return storeData;
+  } catch (error) {
+    if (!signal?.aborted && revision === catalogRevision) update({ storeError: String(error) });
+  }
 }
 
 export async function connect(signal: AbortSignal) {
@@ -242,6 +288,10 @@ export async function connect(signal: AbortSignal) {
       ),
     );
     if (signal.aborted) return dispose;
+    register(await listen<InstallJob[]>("store-install-state", event => {
+      if (!signal.aborted) acceptJobs(event.payload);
+    }));
+    if (signal.aborted) return dispose;
     const info = await invoke<Bootstrap>("dispatch", {
       request: { type: "bootstrap" },
     });
@@ -250,7 +300,35 @@ export async function connect(signal: AbortSignal) {
       !state.snapshot || info.snapshot.revision > state.snapshot.revision
         ? info.snapshot
         : state.snapshot;
-    update({ info, snapshot: nextSnapshot, connected: true, error: null });
+    const start = nextSnapshot.settings.store?.defaultStartView;
+    const view = state.info || navigated ? state.view :
+      start || (info.hasExistingUsage === false ? "store" : "queue");
+    update({ info, snapshot: nextSnapshot, connected: true, error: null, view });
+    let syncing = false;
+    const syncJobs = async () => {
+      if (syncing || signal.aborted) return;
+      syncing = true;
+      const previous = state.installJobs;
+      try {
+        const jobs = await request<InstallJob[]>("installJobs");
+        if (!signal.aborted && previous === state.installJobs) acceptJobs(jobs);
+      } catch (error) {
+        if (!signal.aborted) notify(String(error), "error");
+      } finally {
+        syncing = false;
+      }
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void syncJobs();
+    };
+    register(await listen("window-activated", syncJobs));
+    if (signal.aborted) return dispose;
+    document.addEventListener("visibilitychange", onVisible);
+    register(() => document.removeEventListener("visibilitychange", onVisible));
+    window.addEventListener("focus", syncJobs);
+    register(() => window.removeEventListener("focus", syncJobs));
+    void syncJobs();
+    void refreshStore(false, signal);
   } catch (error) {
     dispose();
     if (!signal.aborted) update({ error: String(error), connected: false });

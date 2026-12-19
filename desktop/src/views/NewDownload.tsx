@@ -5,7 +5,9 @@ import { AnimatePresence, motion } from "motion/react";
 import { BANNER_VARIANTS, useOverlayMotion } from "@/lib/motion";
 import { RollingNumber } from "@/components/RollingNumber";
 import { Markdown } from "@/components/Markdown";
-import { downloadDraft, openRepository } from "@/lib/navigation";
+import { InstallButton } from "@/components/Install";
+import { SoftwareAvatar } from "@/components/SoftwareAvatar";
+import { downloadDraft, openRepository, openStoreApp } from "@/lib/navigation";
 import { memo, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -34,6 +36,7 @@ import {
   type Release,
   routeOptions,
   type Snapshot,
+  type StoreApp,
 } from "@/lib/model";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -58,7 +61,7 @@ function SourceOnly({
     <Empty
       icon={<Code2 size={24} strokeWidth={1.5} />}
       title={release ? "这个版本没有附件，只有源代码" : "这个项目没有发布安装包"}
-      description="作者只提供了源代码，通常需要按项目说明自己编译或运行，不是下载后双击就能用的软件。建议先看看项目主页的说明。"
+      description="可通过浏览器获取 GitHub 提供的源码压缩包，或查看项目文档。"
       action={
         <div className="empty-actions">
           <Button
@@ -80,9 +83,36 @@ function SourceOnly({
   );
 }
 
+function Alternatives({ repository }: { repository: string }) {
+  const [apps, setApps] = useState<StoreApp[]>([]);
+  useEffect(() => {
+    let active = true;
+    request<StoreApp[]>("storeAlternatives", { query: repository })
+      .then(items => { if (active) setApps(items.slice(0, 3)); })
+      .catch(() => { if (active) setApps([]); });
+    return () => { active = false; };
+  }, [repository]);
+  return <div className="store-note store-alternatives">
+    <strong>暂未找到可下载的 Windows 安装包</strong>
+    <p>已读取的版本中没有识别到 Windows 软件包。使用源码通常需要配置开发环境和依赖，请先查看项目说明。</p>
+    {!!apps.length && <div className="store-actions">试试商店里的同类软件
+      {apps.map(app => <Button size="sm" key={app.id} tooltip={app.tagline}
+        onClick={() => openStoreApp(app.id)}>{app.name}<ArrowRight size={13} /></Button>)}
+    </div>}
+  </div>;
+}
+
+// 只有校验文件或源码包的版本不能当成 Windows 下载包。
+function windowsPackage(name: string) {
+  if (/\.(exe|msi|msix|appx|msixbundle|appxbundle)$/i.test(name)) return true;
+  return /\.(zip|7z|rar)$/i.test(name) &&
+    !/android|source|symbols|(?:^|[-_.])(src|ios|osx|mac|linux|darwin|macos)(?:[-_.]|$)/i.test(name) &&
+    platform(name) !== "linux" && platform(name) !== "macos";
+}
+
 function platform(name: string) {
   const n = name.toLowerCase();
-  return /windows|win32|win64|\.exe$|\.msi$/.test(n)
+  return /windows|\bwin(?:32|64)?\b|win(?:32|64)|\.(exe|msi|msix|appx|msixbundle)$/.test(n)
     ? "windows"
     : /darwin|macos|\.dmg$/.test(n)
       ? "macos"
@@ -173,8 +203,15 @@ export const NewDownload = memo(function NewDownload() {
     if (!autoload || !connected || busy) return;
     setAutoload(false);
     draft.autoload = false;
-    if (detected.kind === "repository") load();
+    if (detected.kind === "repository")
+      load(draft.latestOnly && !includePrerelease ? "latest" : "list");
+    draft.latestOnly = false;
   }, [autoload, connected, source, busy]);
+  const repoKey = (catalog?.repository ?? repository.replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, "")
+    .split(/[?#]/)[0].split("/").slice(0, 2).join("/").replace(/\.git$/i, "")).toLowerCase();
+  const storeApp = useWorkspaceSelector(s => s.storeData?.index.apps.find(a => a.repository.toLowerCase() === repoKey));
+  const noWindows = catalog && !catalog.releases.some(r =>
+    r.assets.some(a => !a.unavailable && a.size > 0 && windowsPackage(a.name)));
   const release = catalog?.releases.find((r) => r.id === releaseId);
   const projectRule = catalog
     ? snapshot?.watchState.repositories[catalog.repository.toLowerCase()]?.rule
@@ -213,8 +250,9 @@ export const NewDownload = memo(function NewDownload() {
     setDirectory(value);
     epoch.current++;
   };
-  const load = (more = false, prerelease = includePrerelease) =>
+  const load = (mode: "list" | "latest" | "more" = "list", prerelease = includePrerelease) =>
     run(async () => {
+      const more = mode === "more";
       const revision = ++browseEpoch.current;
       epoch.current++;
       setBrowsing(true);
@@ -222,7 +260,7 @@ export const NewDownload = memo(function NewDownload() {
       try {
         const next = await request<CatalogPage>("browse", {
           input: repository.trim(),
-          page: more ? (catalog?.page ?? 0) + 1 : 1,
+          page: more ? (catalog?.page ?? 0) + 1 : mode === "latest" ? 0 : 1,
           includePrerelease: prerelease,
         });
         if (!active.current || revision !== browseEpoch.current) return;
@@ -383,7 +421,7 @@ export const NewDownload = memo(function NewDownload() {
                       detected.kind === "repository" &&
                       connected
                     )
-                      load(false, next);
+                      load("list", next);
                   }}
                 />
                 显示预发布版本
@@ -428,6 +466,12 @@ export const NewDownload = memo(function NewDownload() {
             </div>
           )}
         </div>
+        {storeApp && <div className="store-member store-match">
+          <SoftwareAvatar repository={storeApp.repository} />
+          <div><strong>商店精选 · {storeApp.name}</strong><p>{storeApp.tagline}</p></div>
+          <InstallButton app={storeApp} />
+        </div>}
+        {noWindows && <Alternatives key={catalog.repository} repository={catalog.repository} />}
         {mode === "repository" ? (
           catalog ? (
             <section
@@ -464,9 +508,9 @@ export const NewDownload = memo(function NewDownload() {
                       size="sm"
                       variant="ghost"
                       disabled={busy}
-                      onClick={() => load(true)}
+                      onClick={() => load("more")}
                     >
-                      更多版本
+                      {catalog.page === 0 ? "加载全部历史版本" : "更多版本"}
                     </Button>
                   )}
                 </div>

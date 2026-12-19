@@ -56,7 +56,142 @@ export interface Task {
   };
   routeFailures?: { routeId: string; routeName: string; message: string }[];
 }
+export type InstallMode = "installer" | "portable_zip" | "portable_exe";
+export interface StoreCategory {
+  id: "ai" | "productivity" | "media" | "files" | "system" | "network" | "notes" | "dev";
+  name: string;
+  highlight: boolean;
+}
+export interface StoreCollection {
+  id: string;
+  title: string;
+  description: string;
+  badge: string;
+  appIds: string[];
+}
+export interface AssetPatterns {
+  installerX64?: string;
+  installerArm64?: string;
+  portableX64?: string;
+  portableArm64?: string;
+  gpuCudaX64?: string;
+  cpuX64?: string;
+}
+export interface InstallStrategy {
+  preferredMode: InstallMode;
+  assetPatterns: AssetPatterns;
+  executableHint?: string;
+  smartScreenTip: boolean;
+}
+export interface LatestSnapshot {
+  tag: string;
+  publishedAt: number;
+  summaryZh: string;
+  stars?: number;
+}
+export interface StoreApp {
+  id: string;
+  repository: string;
+  name: string;
+  tagline: string;
+  summary: string;
+  category: StoreCategory["id"];
+  tags: string[];
+  featured: boolean;
+  beginnerBadges: string[];
+  gpuHint: "none" | "optional_gpu" | "recommended_vram_8g";
+  installStrategy: InstallStrategy;
+  latestSnapshot: LatestSnapshot;
+  homepage?: string;
+  alternativesForKeywords?: string[];
+}
+export interface StoreIndex {
+  schemaVersion: 1;
+  generatedAt: number;
+  sourceRepo: "lkuliuying/githubsp-store";
+  categories: StoreCategory[];
+  collections: StoreCollection[];
+  apps: StoreApp[];
+}
+export interface GpuInfo {
+  name: string;
+  vendor: "NVIDIA" | "AMD" | "Intel" | "Other";
+  vramMb: number | null;
+}
+export interface HostHardware {
+  arch: "x64" | "arm64";
+  memoryGb: number;
+  gpus: GpuInfo[];
+}
+export interface InstallResolution {
+  asset: Asset;
+  mode: InstallMode;
+  reason: string;
+  smartScreenTip: boolean;
+  hardwareNote: string | null;
+}
+export interface StorePreviewInstallResult {
+  repository: string;
+  appId: string;
+  versionTag: string;
+  resolution: InstallResolution;
+  alternatives: InstallResolution[];
+  smartScreenMessage: string | null;
+}
+interface InstallRecord {
+  appId: string;
+  repository: string;
+  displayName: string;
+  versionTag: string;
+  installerPath: string | null;
+  executablePath: string | null;
+  installDir: string | null;
+  shortcuts: string[];
+  updatedAt: number;
+  verification: "pending" | "verified" | "unverified" | "failed";
+}
+export interface InstallJob extends InstallRecord {
+  taskId: string;
+  mode: InstallMode;
+  stage: "downloading" | "verifying" | "installing" | "ready_to_launch" | "completed" | "failed" | "cancelled";
+  message: string;
+  smartScreenTip: boolean;
+}
+export interface InstalledApp extends InstallRecord {
+  mode: "installer_launched" | "managed_portable" | "managed_single_exe";
+  installedAt: number;
+  sourceTaskId: string | null;
+  previousVersions: string[];
+  installDirExists: boolean;
+  executableExists: boolean;
+  installerExists: boolean;
+}
+export interface StoreIndexResponse {
+  index: StoreIndex;
+  source: "bundled" | "cache" | "remote";
+  fetchedAt: number;
+  etag: string | null;
+  refreshError: string | null;
+  hardware: HostHardware;
+  installedApps: InstalledApp[];
+  installJobs: InstallJob[];
+}
+export interface StoreSettings {
+  catalogUrl: string;
+  installRoot: string | null;
+  createDesktopShortcut: boolean;
+  createStartMenuShortcut: boolean;
+  defaultStartView: "" | "store" | "queue";
+}
+export const defaultStoreSettings: StoreSettings = {
+  catalogUrl: "https://raw.githubusercontent.com/lkuliuying/githubsp-store/main/index.json",
+  installRoot: null,
+  createDesktopShortcut: true,
+  createStartMenuShortcut: true,
+  defaultStartView: "",
+};
 export interface Settings {
+  store?: StoreSettings;
   limitKib: number;
   closeToTray: boolean;
   autoCheck: boolean;
@@ -204,7 +339,11 @@ export interface Snapshot {
     error: string | null;
   };
 }
-export interface Bootstrap {
+export type Bootstrap = BootstrapInfo;
+export interface BootstrapInfo {
+  hardware: HostHardware;
+  defaultInstallRoot: string;
+  hasExistingUsage: boolean;
   snapshot: Snapshot;
   directory: string;
   version: string;

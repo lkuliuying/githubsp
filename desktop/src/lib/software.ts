@@ -1,4 +1,4 @@
-import { unread, type Favorite, type LocalSoftware, type Snapshot, type WatchEntry } from "./model";
+import { unread, type Favorite, type InstalledApp, type StoreApp, type LocalSoftware, type Snapshot, type WatchEntry } from "./model";
 
 /**
  * 项目在「我的软件」里的状态：
@@ -16,6 +16,9 @@ export interface SoftwareProject {
   favorite?: Favorite;
   entry?: WatchEntry;
   local?: LocalSoftware;
+  installed?: InstalledApp;
+  installer?: InstalledApp;
+  storeApp?: StoreApp;
   state: SoftwareState;
   unread: boolean;
   skipped: boolean;
@@ -42,6 +45,8 @@ const order: Record<SoftwareState, number> = {
 export function buildProjects(
   snapshot: Snapshot,
   locals: LocalSoftware[],
+  installed: InstalledApp[] = [],
+  apps: StoreApp[] = [],
 ): SoftwareProject[] {
   const projects = new Map<string, SoftwareProject>();
   const base = (key: string, repository: string): SoftwareProject => ({
@@ -66,7 +71,17 @@ export function buildProjects(
     const project = projects.get(key) ?? base(key, local.repository);
     projects.set(key, { ...project, local });
   }
+  for (const app of installed) {
+    const key = app.repository.toLowerCase();
+    const project = projects.get(key) ?? base(key, app.repository);
+    if (app.mode === "installer_launched") project.installer = app;
+    else project.installed = app;
+    projects.set(key, project);
+  }
+  const catalog = new Map(apps.map(app => [app.repository.toLowerCase(), app]));
   for (const project of projects.values()) {
+    project.storeApp = catalog.get(project.key);
+    const installed = project.installed ?? project.installer;
     const { favorite, entry, local } = project;
     const latest = favorite?.latest;
     project.skipped = !!latest && !!entry?.skippedReleaseIds?.includes(latest.id);
@@ -76,12 +91,13 @@ export function buildProjects(
       ? "unwatched"
       : !latest
         ? "pending"
-        : !local
+        : !local && !installed
           ? project.skipped ? "current" : "fresh"
-          : local.tag === latest.tag || project.skipped
+          : (installed?.versionTag ?? local?.tag) === latest.tag || project.skipped
             ? "current"
             : "update";
     project.activity = Math.max(
+      installed?.updatedAt ?? 0,
       local?.completedAt ?? 0,
       latest?.publishedAt ?? 0,
       favorite?.lastChecked ?? 0,

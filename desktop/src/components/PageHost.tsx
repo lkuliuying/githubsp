@@ -9,7 +9,7 @@ import {
 import type { View } from "@/lib/api";
 import { PageActivity } from "./PageActivity";
 
-const order = { queue: 0, new: 1, software: 2, settings: 3 };
+const order = { store: -1, queue: 0, new: 1, software: 2, settings: 3 };
 
 export const PageHost = memo(function PageHost({
   view,

@@ -8,7 +8,7 @@ import { navigate, notify, request, useWorkspaceSelector } from "@/lib/api";
 import { ACCENTS, setAccent, setThemeMode, useAppearance, type Accent } from "@/lib/appearance";
 import { running, terminal } from "@/lib/model";
 import { EASE_TIGHT, transitionThemeWithCircle } from "@/lib/motion";
-import { openRepository } from "@/lib/navigation";
+import { openRepository, openStoreApp } from "@/lib/navigation";
 import { settingsTabs } from "@/views/Settings";
 import { navigationItems } from "./Navigation";
 
@@ -56,7 +56,8 @@ function Panel({ close, reduced }: { close(command?: Command): void; reduced: bo
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const { dark, accent } = useAppearance();
-  const { tasks, favorites, connected, checking } = useWorkspaceSelector(({ snapshot, connected }) => ({
+  const { tasks, favorites, connected, checking, apps } = useWorkspaceSelector(({ snapshot, connected, storeData }) => ({
+    apps: storeData?.index.apps,
     tasks: snapshot?.tasks, favorites: snapshot?.favorites, connected, checking: snapshot?.checking?.active,
   }));
   useLayoutEffect(() => {
@@ -96,6 +97,7 @@ function Panel({ close, reduced }: { close(command?: Command): void; reduced: bo
     })),
   );
   const aliases = {
+    store: "faxian shangdian", installation: "anzhuang",
     queue: "xiazai duilie", new: "xinjian xiazai", software: "wode ruanjian 关注", settings: "shezhi 偏好",
     general: "tongyong", downloads: "xiazai", network: "wangluo", updates: "guanzhu gengxin",
     agent: "jieru", data: "shuju beifen backup", about: "guanyu",
@@ -113,6 +115,10 @@ function Panel({ close, reduced }: { close(command?: Command): void; reduced: bo
   const groups: [string, Command[]][] = [
     ["快捷操作", actions],
     ["前往页面", pages],
+    ["发现商店", (query.trim() ? apps ?? [] : []).map(app => ({
+      title: app.name, keywords: [app.tagline, app.summary, app.repository, ...app.tags].join(" "),
+      icon: Star, run: () => openStoreApp(app.id),
+    }))],
     ["我的软件", (favorites ?? []).map(({ repository }) => ({
       title: repository, keywords: "repo 关注", icon: Star, run: () => openRepository(repository),
     }))],

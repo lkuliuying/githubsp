@@ -5,6 +5,7 @@ import {
   Plus,
   Search,
   LayoutGrid,
+  Store,
   Settings,
 } from "lucide-react";
 import { navigate, useWorkspaceSelector } from "@/lib/api";
@@ -41,6 +42,7 @@ function Activity() {
 }
 
 export const navigationItems = [
+  { view: "store", label: "发现商店", icon: Store },
   { view: "queue", label: "下载队列", icon: Download },
   { view: "new", label: "新建下载", icon: Plus },
   { view: "software", label: "我的软件", icon: LayoutGrid },

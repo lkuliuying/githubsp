@@ -30,6 +30,9 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
   const [pageSize, setPageSize] = usePageSize("feed");
   const [group, setGroup] = useState("");
   const [selected, setSelected] = useState<UpdateEvent | null>(null);
+  const summary = useWorkspaceSelector(s => selected && s.storeData?.index.apps.find(app =>
+    app.repository.toLowerCase() === selected.repository.toLowerCase() &&
+    app.latestSnapshot.tag === selected.release.tag)?.latestSnapshot.summaryZh);
   const [reading, setReading] = useState(false);
   const { busy, run, active } = useJob();
   const epoch = useRef(0);
@@ -261,6 +264,7 @@ export function UpdateFeed({ active: shown }: { active: boolean }) {
             <p className="form-note">
               {date(selected.release.publishedAt ?? selected.discoveredAt)}
             </p>
+            {summary && <div className="store-note"><strong>中文更新要点</strong><p>{summary}</p></div>}
             <Markdown>
               {selected.notes ?? "没有获取到完整说明，请打开发布页查看。"}
             </Markdown>

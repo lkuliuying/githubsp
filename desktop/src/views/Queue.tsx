@@ -1,3 +1,5 @@
+import { inProgress, installable, jobLabels, LaunchInstaller, LocalInstall } from "@/components/Install";
+import { openRepository, openStoreApp } from "@/lib/navigation";
 import { Select } from "@/components/ui/select";
 import { PageHeader, usePageActive } from "@/components/PageActivity";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
@@ -40,6 +42,7 @@ import {
   terminal,
   type HistoryPage,
   type Task,
+  type InstallJob,
   routeOptions,
 } from "@/lib/model";
 import { Button } from "@/components/ui/button";
@@ -88,12 +91,24 @@ function CompletionCheck() {
   );
 }
 
+function InstallStage({ job }: { job?: InstallJob }) {
+  if (!job) return null;
+  const label = job.mode === "installer" && job.stage === "completed" ? "已启动安装向导"
+    : job.stage === "installing" && job.mode !== "portable_zip" ? "正在安装" : jobLabels[job.stage];
+  return <div className="install-stage" data-stage={job.stage}>
+    <strong>{label}</strong><span title={job.message}>{job.message}</span>
+  </div>;
+}
+
 export const Queue = memo(function Queue() {
   const visible = usePageActive();
   const { snapshot, connected } = useWorkspaceSelector(
     ({ snapshot, connected }) => ({ snapshot, connected }),
     (prev, next) => prev.connected === next.connected && (!visible || prev.snapshot === next.snapshot),
   );
+  const jobs = useWorkspaceSelector(s => s.installJobs);
+  const installed = useWorkspaceSelector(s => s.installedApps);
+  const jobFor = (task: Task) => jobs?.find(j => j.taskId === task.id);
   const [filter, setFilter] = useState<Filter>("unfinished");
   const [query, setQuery] = useState("");
   const [selection, select] = useState<string | null>(null);
@@ -601,6 +616,9 @@ export const Queue = memo(function Queue() {
               doneTasks.length ? (
                 doneTasks.map(({ task, fileState }) => {
                   const completed = task.status === "completed";
+                  const job = jobFor(task);
+                  const managed = job?.stage === "completed" && job.mode !== "installer" &&
+                    installed.find(app => app.appId === job.appId && app.executableExists && app.mode !== "installer_launched");
                   const missing = completed && fileState !== "present";
                   return (
                     <article
@@ -633,8 +651,14 @@ export const Queue = memo(function Queue() {
                             </span>
                           )}
                         </div>
+                        <InstallStage job={job} />
                       </div>
                       <div className="task-row-actions">
+                        {job?.stage === "ready_to_launch" && <LaunchInstaller taskId={task.id} />}
+                        {managed && <Button size="sm" variant="default" disabled={busy}
+                          onClick={() => run(() => request("launchInstalledApp", { appId: managed.appId }))}>打开软件</Button>}
+                        {completed && !missing && installable(task.filename) && !(job && inProgress(job)) &&
+                          <LocalInstall taskId={task.id} label="安装 / 解压" />}
                         {completed && !missing ? (
                           <Button
                             size="sm"
@@ -658,6 +682,8 @@ export const Queue = memo(function Queue() {
                           label={`${task.filename} 的更多操作`}
                           disabled={busy}
                           items={[
+                            !!job && { label: "在商店查看", onSelect: () => openStoreApp(job.repository) },
+                            !!task.repository && { label: "仅下载 / 全部版本与附件", onSelect: () => openRepository(task.repository!) },
                             task.status === "completed" &&
                               fileState === "present" && {
                                 label: "重新下载",
@@ -765,6 +791,7 @@ export const Queue = memo(function Queue() {
                       {origin(task)}
                     </div>
                     <TaskProgress task={task} />
+                    <InstallStage job={jobFor(task)} />
                     {task.status === "failed" && failureText(task) && (
                       <div className="task-row-note is-danger" onClick={openRow} title={failureText(task)}>
                         {failureText(task)}
@@ -1041,6 +1068,7 @@ function InspectorBody({
   task: selected, busy, onAct, onRedownload, run,
 }: InspectorProps) {
   const confirm = useConfirm();
+  const job = useWorkspaceSelector(s => s.installJobs?.find(j => j.taskId === selected.id));
   const diagnostics = useWorkspaceSelector(({ snapshot }) => snapshot?.diagnostics);
   const finished = terminal(selected.status);
   const present = useIsPresent();
@@ -1061,6 +1089,11 @@ function InspectorBody({
           {selected.tag && ` · ${selected.tag}`}
         </p>
       </div>
+      <InstallStage job={job} />
+      {selected.repository && <div className="inspector-actions">
+        {job && <Button size="sm" onClick={() => openStoreApp(job.repository)}>在商店查看</Button>}
+        <Button size="sm" onClick={() => openRepository(selected.repository!)}>仅下载 / 全部版本与附件</Button>
+      </div>}
       {!finished && <TaskProgress task={selected} />}
       {!finished && (
         <div className="detail-stats">

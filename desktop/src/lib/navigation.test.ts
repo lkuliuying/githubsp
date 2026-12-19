@@ -1,6 +1,13 @@
 import { expect, it } from "vitest";
 import { downloadDraft, openRepository } from "./navigation";
 
+it("仅下载标记只影响本次导航，默认仍读取列表", () => {
+  openRepository("demo/chat", true, true);
+  expect(downloadDraft).toMatchObject({ autoload: true, latestOnly: true });
+  openRepository("demo/chat");
+  expect(downloadDraft).toMatchObject({ autoload: true, latestOnly: false });
+});
+
 it.each([
   [" owner/repo ", "https://github.com/owner/repo"],
   [" github.com/o/r ", "https://github.com/o/r"],

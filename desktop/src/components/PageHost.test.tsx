@@ -6,7 +6,7 @@ afterEach(cleanup);
 
 it("按导航顺序切页，隐藏页面保留输入值且不可交互", () => {
   const page = () => <input />;
-  const pages = { queue: page, new: page, software: page, settings: page };
+  const pages = { store: page, queue: page, new: page, software: page, settings: page };
   const { container, rerender } = render(<PageHost view="queue" pages={pages} />);
   const active = () => container.querySelector<HTMLElement>(".page-frame:not([hidden])")!;
   const queue = active();

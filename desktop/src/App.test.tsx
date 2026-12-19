@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { refreshStore, resetWorkspaceForTests } from "./lib/api";
 import { App } from "./App";
 import { DropOverlay } from "./components/DropOverlay";
 import { SpeedLimitPopover } from "./components/SpeedLimitPopover";
@@ -21,9 +22,26 @@ vi.mock("./lib/api", async (importOriginal) => ({
 }));
 vi.mock("./components/DropOverlay", () => ({ DropOverlay: vi.fn(() => null) }));
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await Promise.resolve();
   vi.clearAllMocks();
+  resetWorkspaceForTests();
+});
+
+it("商店排在队列前，任意页面可启动或暂缓向导", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce({ installJobs: [
+    { stage: "ready_to_launch", taskId: "a", updatedAt: 1, displayName: "聊天工具" },
+    { stage: "ready_to_launch", taskId: "b", updatedAt: 1, displayName: "办公工具" },
+  ], installedApps: [] });
+  await refreshStore();
+  const { container } = render(<App />);
+  expect([...container.querySelectorAll(".nav-item")].map(el => el.textContent))
+    .toEqual(["发现商店", "下载队列", "新建下载", "我的软件", "设置"]);
+  fireEvent.click(screen.getByText("暂不"));
+  expect(screen.getByText(/办公工具/)).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByText("启动安装向导")));
+  expect(invoke).toHaveBeenCalledWith("dispatch", { request: { type: "launchInstaller", taskId: "b" } });
 });
 
 it("窗口按钮调用 window_control，最大化状态变化只刷新按钮", async () => {

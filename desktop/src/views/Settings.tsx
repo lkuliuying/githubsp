@@ -26,12 +26,16 @@ import {
   Info,
   Search,
   SlidersHorizontal,
+  Store as StoreIcon,
   X,
   type LucideIcon,
 } from "lucide-react";
-import { notify, request, useWorkspaceSelector } from "@/lib/api";
+import { Hardware } from "@/components/Install";
+import { notify, refreshStore, refreshInstalledApps, request, useWorkspaceSelector } from "@/lib/api";
 import {
   sameNetwork,
+  defaultStoreSettings,
+  type StoreSettings,
   showLimit,
   parseLimit,
   type Settings as SettingsModel,
@@ -58,6 +62,7 @@ import notices from "../../THIRD_PARTY_NOTICES.md?raw";
 // 改编自 magpie 的 set-tabs、prefs、segs 与设置搜索（MIT，固定来源见第三方声明）。
 export const settingsTabs = [
   ["general", "通用", SlidersHorizontal],
+  ["installation", "商店与安装", StoreIcon],
   ["downloads", "下载", Download],
   ["network", "网络", Globe],
   ["updates", "关注更新", BellRing],
@@ -436,6 +441,25 @@ export const Settings = memo(function Settings() {
     edit(key, value);
     void persist({ [key]: value } as Partial<SettingsModel>);
   }
+  const store = draft?.store ?? defaultStoreSettings;
+  const [catalogInput, setCatalogInput] = useState<string | null>(null);
+  const storeBusy = busy || !connected || saveState === "saving";
+  async function saveStore(patch: Partial<StoreSettings>) {
+    const next = { ...store, ...patch };
+    edit("store", next);
+    if (!await persist({ store: next })) return false;
+    if ("installRoot" in patch) await refreshInstalledApps();
+    return true;
+  }
+  function refreshCatalog(url: string) {
+    return run(async () => {
+      if (url !== store.catalogUrl && !await saveStore({ catalogUrl: url })) return;
+      setCatalogInput(null);
+      const result = await refreshStore(true);
+      if (!result || result.refreshError) notify(result?.refreshError || "刷新失败，请到商店查看详情", "error");
+      else notify("商店目录已刷新", "success");
+    });
+  }
   function saveLimit() {
     const current = saved.current?.limitKib ?? 0;
     if (limit.trim() === showLimit(current)) return;
@@ -706,6 +730,50 @@ export const Settings = memo(function Settings() {
                     title="减少界面动效"
                     description="关闭页面切换和导航动画。系统关闭了动画时也会自动生效。"
                   />
+                </SettingsGroup>
+              </SettingsPanel>
+              <SettingsPanel id="installation" title="商店与安装" hidden={!searching && tab !== "installation"}>
+                <SettingsGroup title="启动与安装">
+                  <Preference title="启动默认页面" htmlFor="start-view" wide keywords="商店 下载队列 首页 自动">
+                    <Select id="start-view" disabled={storeBusy} value={store.defaultStartView}
+                      options={[{ value: "", label: "自动（新用户进商店 / 老用户进队列）" },
+                        { value: "store", label: "发现商店" }, { value: "queue", label: "下载队列" }]}
+                      onValueChange={value => saveStore({ defaultStartView: value as StoreSettings["defaultStartView"] })} />
+                  </Preference>
+                  <Preference title="便携软件安装目录" wide keywords="商店 路径 文件夹"
+                    description="更改目录不会移动已安装的软件。切回原目录即可继续管理。">
+                    <div className="store-copy">
+                      <span>{store.installRoot ?? info?.defaultInstallRoot}</span>
+                      <div className="store-actions">
+                        <Button disabled={storeBusy} onClick={() => run(async () => {
+                          const installRoot = await request<string | null>("pickInstallDirectory");
+                          if (installRoot) await saveStore({ installRoot });
+                        })}>选择目录</Button>
+                        <Button disabled={storeBusy || !store.installRoot} onClick={() => saveStore({ installRoot: null })}>恢复默认</Button>
+                      </div>
+                    </div>
+                  </Preference>
+                  <SettingToggle disabled={storeBusy} title="默认创建桌面快捷方式" description="安装便携软件时生效。"
+                    checked={store.createDesktopShortcut} onChange={value => saveStore({ createDesktopShortcut: value })} />
+                  <SettingToggle disabled={storeBusy} title="默认创建开始菜单快捷方式" description="安装便携软件时生效。"
+                    checked={store.createStartMenuShortcut} onChange={value => saveStore({ createStartMenuShortcut: value })} />
+                </SettingsGroup>
+                <SettingsGroup title="目录与设备">
+                  <Preference title="商店目录源地址" htmlFor="catalog-url" wide keywords="刷新 恢复默认源 catalogUrl"
+                    description="仅使用可信的 HTTPS 目录。点击「立即刷新目录」保存地址并联网刷新。">
+                    <div className="store-copy">
+                      <Input id="catalog-url" disabled={storeBusy} spellCheck={false}
+                        value={catalogInput ?? store.catalogUrl} onChange={e => setCatalogInput(e.target.value)}
+                        onKeyDown={e => { if (e.key === "Enter") refreshCatalog(e.currentTarget.value.trim()); }} />
+                      <div className="store-actions">
+                        <Button disabled={storeBusy} onClick={() => refreshCatalog((catalogInput ?? store.catalogUrl).trim())}>立即刷新目录</Button>
+                        <Button disabled={storeBusy} onClick={() => refreshCatalog(defaultStoreSettings.catalogUrl)}>恢复默认源</Button>
+                      </div>
+                    </div>
+                  </Preference>
+                  <Preference title="本机硬件检测" wide keywords="系统架构 物理内存 显卡 显存 GPU">
+                    {info?.hardware ? <Hardware hardware={info.hardware} /> : "暂未获取硬件信息"}
+                  </Preference>
                 </SettingsGroup>
               </SettingsPanel>
               <SettingsPanel

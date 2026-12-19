@@ -6,6 +6,7 @@ import { hasUnsavedSettings, Settings } from "./Settings";
 
 const state = vi.hoisted(() => ({
   connected: true,
+  info: { defaultInstallRoot: "D:/Apps", hardware: { arch: "arm64", memoryGb: 16, gpus: [{ name: "GPU", vramMb: 1024 }] } },
   snapshot: {
     settings: {
       limitKib: 1,
@@ -22,6 +23,7 @@ const state = vi.hoisted(() => ({
 vi.mock("@/lib/api", () => ({
   useWorkspaceSelector: (select: (s: WorkspaceState) => unknown) =>
     select(state as unknown as WorkspaceState),
+  refreshInstalledApps: vi.fn(),
   request: vi.fn().mockResolvedValue(null),
   notify: vi.fn(),
 }));
@@ -81,6 +83,20 @@ it.each([
   await waitFor(() => expect(request).toHaveBeenCalledWith("saveSettings", {
     settings: expect.objectContaining({ [key]: value }),
   }));
+});
+
+it("商店与安装可搜索硬件，选择目录保留快捷方式默认值", async () => {
+  render(<Settings />);
+  fireEvent.click(screen.getByRole("tab", { name: "商店与安装" }));
+  expect(screen.getByText("D:/Apps")).toBeTruthy();
+  vi.mocked(request).mockResolvedValueOnce("E:/Portable");
+  fireEvent.click(screen.getByText("选择目录"));
+  await waitFor(() => expect(request).toHaveBeenCalledWith("saveSettings", {
+    settings: expect.objectContaining({ store: expect.objectContaining({ installRoot: "E:/Portable", createDesktopShortcut: true }) }),
+  }));
+  fireEvent.change(screen.getByLabelText("搜索设置"), { target: { value: "显存" } });
+  expect(screen.getByText("GPU · 显存 1024 MB")).toBeTruthy();
+  expect(screen.queryByText("选择目录")).toBeNull();
 });
 
 it("主题与缩放只保存在本机", async () => {

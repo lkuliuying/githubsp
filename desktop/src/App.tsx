@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { AnimatePresence, domMax, LazyMotion, motion, MotionConfig } from "motion/react";
 import {
   POPOVER_VARIANTS, SPRING_SNAPPY, TOAST_VARIANTS, transitionThemeWithCircle, useOverlayMotion,
@@ -33,12 +33,15 @@ import { setThemeMode, useAppearance } from "./lib/appearance";
 import { PageHost } from "./components/PageHost";
 import { Button } from "./components/ui/button";
 import { Busy, ConfirmProvider, useConfirm, useJob, useReducedMotion } from "./components/common";
+import { InstallerBanner } from "./components/Install";
 import { Queue } from "./views/Queue";
 import { NewDownload } from "./views/NewDownload";
 import { MySoftware } from "./views/MySoftware";
 import { hasUnsavedSettings, Settings } from "./views/Settings";
 
+const Store = lazy(() => import("./views/Store").then(module => ({ default: module.Store })));
 const pages = {
+  store: () => <Suspense fallback={<Busy text="正在打开商店…" />}><Store /></Suspense>,
   software: MySoftware,
   queue: Queue,
   new: NewDownload,
@@ -313,6 +316,7 @@ function Shell({ reduced }: { reduced: boolean }) {
             </button>
           </div>
         )}
+        <InstallerBanner />
         <ClipboardPrompt
           enabled={hasSnapshot && clipboardDetect !== false}
         />

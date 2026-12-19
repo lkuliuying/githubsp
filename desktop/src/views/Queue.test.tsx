@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { DropOverlay } from "@/components/DropOverlay";
 import { navigate, notify, request } from "@/lib/api";
@@ -6,7 +6,7 @@ import { downloadDraft } from "@/lib/navigation";
 import { MotionConfig } from "motion/react";
 import { Queue, QuickDownload } from "./Queue";
 
-const workspace = { connected: true, snapshot: {
+const workspace = { installJobs: [] as object[], installedApps: [] as object[], connected: true, snapshot: {
   lastDirectory: "D:/Downloads", tasks: [] as object[], settings: { limitKib: 0 },
 } };
 
@@ -27,6 +27,8 @@ afterEach(() => {
   cleanup();
   vi.resetAllMocks();
   workspace.snapshot.tasks = [];
+  workspace.installJobs = [];
+  workspace.installedApps = [];
 });
 
 it("快速栏从空态切换到版本页、多附件及混合提示", async () => {
@@ -86,6 +88,29 @@ it("跳过内部拖动、文件及对话框内拖动", () => {
   rerender(<><DropOverlay /><div role="dialog" /></>);
   drag("drop", repo);
   expect(request).not.toHaveBeenCalled();
+});
+
+it("历史记录按任务显示安装阶段，仅允许安装存在的受支持文件", async () => {
+  workspace.installJobs = [
+    { taskId: "a", stage: "ready_to_launch", mode: "installer", message: "请确认来源" },
+    { taskId: "b", stage: "completed", mode: "portable_zip", appId: "chat" },
+  ];
+  workspace.installedApps = [{ appId: "chat", executableExists: true }];
+  const items = ["a.exe", "b.zip", "c.MSIX", "d.txt", "e.msi"].map(filename => ({
+    task: { id: filename[0], filename, status: "completed" }, fileState: filename === "e.msi" ? "missing" : "present",
+  }));
+  vi.mocked(request).mockResolvedValueOnce({ items, page: 1, total: items.length }).mockResolvedValue({ stage: "ready_to_launch" });
+  render(<Queue />);
+  fireEvent.click(screen.getByRole("tab", { name: /已完成/ }));
+  expect(await screen.findByText("请确认来源")).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByText("启动安装向导")));
+  expect(request).toHaveBeenCalledWith("launchInstaller", { taskId: "a" });
+  await act(async () => fireEvent.click(screen.getByText("打开软件")));
+  expect(request).toHaveBeenCalledWith("launchInstalledApp", { appId: "chat" });
+  const manual = screen.getAllByText("安装 / 解压");
+  expect(manual).toHaveLength(2);
+  await act(async () => fireEvent.click(manual[1]));
+  expect(request).toHaveBeenCalledWith("installCompletedTask", { taskId: "c" });
 });
 
 it("历史任务不触发完成提示，刚完成的任务保留原位置并按时消失", async () => {

@@ -5,11 +5,13 @@ import { UpdateFeed } from "./Updates";
 
 const state = vi.hoisted(() => ({
   connected: true,
+  storeData: { index: { apps: [{ repository: "OWNER/Repo", latestSnapshot: { tag: "v1", summaryZh: "优化了启动速度。" } }] } },
   snapshot: { favorites: [] as { repository: string }[], watchState: { repositories: {} } },
 }));
 
 vi.mock("@/lib/api", () => ({
   useWorkspaceSelector: (select: (s: typeof state) => unknown) => select(state),
+  blockNavigation: () => () => {},
   request: vi.fn(),
   notify: vi.fn(),
 }));
@@ -38,6 +40,15 @@ it("筛选没有匹配项仍可继续读取旧动态", async () => {
   fireEvent.click(screen.getByText("加载更早的动态"));
   expect(await screen.findByText("other/repo")).toBeTruthy();
   expect(request).toHaveBeenCalledWith("updates", expect.objectContaining({ cursor: "older" }));
+});
+
+it.each(["v1", "v2"])("仅相同仓库和版本展示中文要点，并保留原文 %s", async tag => {
+  vi.mocked(request).mockResolvedValueOnce({ events: [event] })
+    .mockResolvedValueOnce({ ...event, release: { tag }, notes: "**Original notes**" });
+  render(<UpdateFeed active />);
+  fireEvent.click(await screen.findByText("owner/repo"));
+  expect((await screen.findByText("Original notes")).tagName).toBe("STRONG");
+  expect(!!screen.queryByText("优化了启动速度。")).toBe(tag === "v1");
 });
 
 it("处理动态时阻止打开详情，允许最新版本推送刷新列表", async () => {

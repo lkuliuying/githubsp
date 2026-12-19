@@ -1,9 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { Snapshot } from "@/lib/model";
 import { CommandPalette } from "./CommandPalette";
 import { App } from "@/App";
-import { acceptSnapshot, resetWorkspaceForTests } from "@/lib/api";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { acceptSnapshot, refreshStore, resetWorkspaceForTests } from "@/lib/api";
+
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: vi.fn(() => false), invoke: vi.fn() }));
 
 afterEach(() => {
   cleanup();
@@ -56,6 +59,21 @@ it("Esc 和遮罩关闭后恢复原焦点", async () => {
   fireEvent.click(panel()!);
   await waitFor(() => expect(panel()).toBeNull());
   expect(document.activeElement).toBe(trigger);
+});
+
+it("中文标签和卖点检索商店，回车定位到软件详情", async () => {
+  const app = { id: "chat", name: "本地助手", repository: "example/chat", tagline: "离线聊天", tags: ["写作"],
+    summary: "无需联网即可使用。", beginnerBadges: [], latestSnapshot: { tag: "v2" } };
+  vi.mocked(isTauri).mockReturnValueOnce(true);
+  vi.mocked(invoke).mockResolvedValueOnce({ index: { categories: [], collections: [], apps: [app] },
+    hardware: { gpus: [] }, installedApps: [], installJobs: [] });
+  await refreshStore();
+  render(<App />);
+  toggle();
+  fireEvent.change(search(), { target: { value: "写作 聊天" } });
+  expect(screen.getByRole("option", { name: "本地助手" })).toBeTruthy();
+  fireEvent.keyDown(search(), { key: "Enter" });
+  expect(await screen.findByText("无需联网即可使用。")).toBeTruthy();
 });
 
 it("检索关注仓库和未完成任务，排除已完成、已取消的文件", () => {

@@ -32,7 +32,8 @@ import { useSpringThumb } from "@/lib/useSpringThumb";
 import { RollingNumber } from "@/components/RollingNumber";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/dialog";
-import { navigate, notify, request, useWorkspaceSelector } from "@/lib/api";
+import { InstallButton, inProgress, installable, JobButton, LocalInstall, useInstalledActions } from "@/components/Install";
+import { navigate, notify, refreshInstalledApps, request, useWorkspaceSelector } from "@/lib/api";
 import {
   bytes,
   date,
@@ -74,6 +75,10 @@ const verificationLabels: Record<string, string> = {
 
 export const MySoftware = memo(function MySoftware() {
   const visible = usePageActive();
+  const installed = useWorkspaceSelector(s => s.installedApps);
+  const apps = useWorkspaceSelector(s => s.storeData?.index.apps);
+  const jobs = useWorkspaceSelector(s => s.installJobs);
+  const actions = useInstalledActions();
   const { snapshot, connected } = useWorkspaceSelector(
     (workspace) => ({
       snapshot: workspace.snapshot,
@@ -127,9 +132,13 @@ export const MySoftware = memo(function MySoftware() {
     };
   }, [visible, connected, snapshot?.historyRevision]);
 
+  useEffect(() => {
+    if (visible && connected) void refreshInstalledApps();
+  }, [visible, connected]);
+
   const projects = useMemo(
-    () => (snapshot ? buildProjects(snapshot, locals ?? []) : []),
-    [snapshot, locals],
+    () => (snapshot ? buildProjects(snapshot, locals ?? [], installed, apps) : []),
+    [snapshot, locals, installed, apps],
   );
   const groups = [
     ...new Set(
@@ -148,7 +157,7 @@ export const MySoftware = memo(function MySoftware() {
     (project) =>
       matches(project, filter) &&
       (!group || project.entry?.group === group) &&
-      `${project.repository} ${project.entry?.group ?? ""} ${project.entry?.tags?.join(" ") ?? ""} ${project.local?.filename ?? ""}`
+      `${project.repository} ${project.storeApp?.name ?? ""} ${project.storeApp?.tags.join(" ") ?? ""} ${project.entry?.group ?? ""} ${project.entry?.tags?.join(" ") ?? ""} ${project.local?.filename ?? ""}`
         .toLowerCase()
         .includes(query.trim().toLowerCase()),
   );
@@ -241,6 +250,21 @@ export const MySoftware = memo(function MySoftware() {
   const primary = (project: SoftwareProject, wide = false) => {
     const tag = project.favorite?.latest?.tag;
     const className = wide ? "sw-primary-wide" : undefined;
+    const job = jobs.find(j => j.repository.toLowerCase() === project.key && inProgress(j));
+    if (job) return <JobButton job={job} />;
+    const { installed, installer, local } = project;
+    if (installed) {
+      if (project.state === "update" || !installed.executableExists)
+        return <InstallButton app={{ repository: project.repository, id: installed.appId, name: project.storeApp?.name ?? installed.displayName }}
+          mode={installed.mode === "managed_single_exe" ? "portable_exe" : "portable_zip"}
+          label={project.state === "update" ? `更新到 ${tag}` : "重新安装"} />;
+      return <Button variant="default" size="sm" className={className} disabled={actions.busy}
+        onClick={() => actions.open(installed.appId)}>打开</Button>;
+    }
+    if (local?.fileState === "present" && installable(local.filename) && local.taskId !== installer?.sourceTaskId)
+      return <LocalInstall taskId={local.taskId} label={/\.zip$/i.test(local.filename) ? "解压安装" : "立即安装"} />;
+    if (installer?.installerExists && installer.sourceTaskId && project.state !== "update")
+      return <LocalInstall taskId={installer.sourceTaskId} label="再次运行安装向导" rerun />;
     if (project.state === "update")
       return (
         <Button
@@ -297,9 +321,36 @@ export const MySoftware = memo(function MySoftware() {
   );
   const menuItems = (project: SoftwareProject) => [
     {
-      label: "查看所有版本",
+      label: "手动选版本与附件",
       icon: <ListChecks size={14} />,
       onSelect: () => openRepository(project.repository),
+    },
+    {
+      label: "仅下载",
+      onSelect: () => openRepository(project.repository),
+    },
+    {
+      label: "查看更新说明",
+      onSelect: () => run(() => request("openLink", {
+        url: project.favorite?.latest?.url ?? `https://github.com/${project.repository}/releases`,
+      })),
+    },
+    !!project.installed && {
+      label: "打开安装目录",
+      disabled: !project.installed.installDirExists || actions.busy,
+      onSelect: () => actions.folder(project.installed!.appId),
+    },
+    !!project.installed && {
+      label: "卸载软件",
+      danger: true,
+      disabled: actions.busy || jobs.some(j => j.appId === project.installed?.appId && inProgress(j)),
+      onSelect: () => actions.uninstall(project.installed!),
+    },
+    !!project.installer?.installerExists && !!project.installer.sourceTaskId && {
+      label: "再次运行安装向导",
+      onSelect: () => run(() => request("installCompletedTask", {
+        taskId: project.installer!.sourceTaskId, mode: "installer", autoLaunchInstaller: true,
+      })),
     },
     !!project.local && {
       label: "打开所在文件夹",
@@ -591,6 +642,7 @@ export const MySoftware = memo(function MySoftware() {
                   const [owner, ...rest] = project.repository.split("/");
                   const latest = project.favorite?.latest;
                   const labels = [
+                    ...(project.storeApp?.tags.slice(0, 2) ?? []),
                     project.entry?.group,
                     ...(project.entry?.tags ?? []),
                   ].filter(Boolean);
@@ -600,7 +652,7 @@ export const MySoftware = memo(function MySoftware() {
                       className={`sw-row ${selected?.key === project.key ? "is-selected" : ""}`}
                     >
                       <SoftwareAvatar repository={project.repository} update={project.state === "update"} />
-                      <div className="sw-main">
+                      <div className={project.storeApp || project.installed || project.installer ? "sw-main sw-catalog" : "sw-main"}>
                         <div className="sw-name">
                           <button
                             className="task-name-button"
@@ -612,14 +664,18 @@ export const MySoftware = memo(function MySoftware() {
                               select(project.key);
                             }}
                           >
-                            {rest.join("/")}
+                            {project.storeApp?.name ?? project.installed?.displayName ?? project.installer?.displayName ?? rest.join("/")}
                           </button>
                           {project.unread && (
                             <i className="unread-dot" aria-label="有未读的新版本" />
                           )}
                         </div>
                         <div className="sw-owner">
-                          <span>{owner}</span>
+                          <span>{project.storeApp || project.installed || project.installer ? project.repository : owner}</span>
+                          {project.installer && <span className="store-state">已启动安装向导</span>}
+                          {project.installed && <span className="store-state">
+                            {project.installed.executableExists ? "已安装" : "主程序缺失"}
+                          </span>}
                           {labels.map((label, index) => (
                             <span className="sw-label" key={`${index}-${label}`}>
                               {label}
@@ -630,8 +686,8 @@ export const MySoftware = memo(function MySoftware() {
                       <div className="sw-versions">
                         <div>
                           <small>本地</small>
-                          <strong className={project.local ? "" : "muted"}>
-                            {project.local?.tag ?? (project.local ? "版本未知" : "未下载")}
+                          <strong className={project.local || project.installed || project.installer ? "" : "muted"}>
+                            {project.installed?.versionTag ?? project.installer?.versionTag ?? project.local?.tag ?? (project.local ? "版本未知" : "未下载")}
                           </strong>
                           {project.fileIssue && (
                             <span
@@ -908,6 +964,8 @@ function SoftwareInspectorBody({
     >
       <div className="inspector-file">
         <h2><SoftwareAvatar repository={project.repository} update={project.state === "update"} />{project.repository}</h2>
+        {project.storeApp && <p>{project.storeApp.name} · {project.storeApp.tags.join(" · ")}</p>}
+        {project.installer && <p>已启动安装向导，安装结果及卸载请在 Windows 中查看。</p>}
         {!!(entry?.group || entry?.tags?.length) && (
           <p>{[entry?.group, ...(entry?.tags ?? [])].filter(Boolean).join(" · ")}</p>
         )}
@@ -915,7 +973,7 @@ function SoftwareInspectorBody({
       <div className="detail-stats">
         <div>
           <small>本地版本</small>
-          <strong>{local?.tag ?? (local ? "版本未知" : "未下载")}</strong>
+          <strong>{project.installed?.versionTag ?? project.installer?.versionTag ?? local?.tag ?? (local ? "版本未知" : "未下载")}</strong>
         </div>
         <div>
           <small>最新版本</small>

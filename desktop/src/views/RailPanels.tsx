@@ -142,7 +142,7 @@ function UpdatesCard({
                     <RepoName repository={project.repository} />
                   )}
                   <span className="rail-meta">
-                    {project.local?.tag ?? "版本未知"}
+                    {project.installed?.versionTag ?? project.installer?.versionTag ?? project.local?.tag ?? "版本未知"}
                     <ArrowRight size={11} aria-hidden="true" />
                     <span className="rail-meta-strong">
                       {project.favorite?.latest?.tag}
@@ -263,9 +263,10 @@ export function QueueOverview({
   }, [visible, connected, snapshot?.historyRevision]);
   const history = useCompletedHistory(visible, 4, true);
   const locals = useLocalSoftware(visible);
+  const installed = useWorkspaceSelector(s => s.installedApps);
   const projects = useMemo(
-    () => (snapshot && locals ? buildProjects(snapshot, locals) : []),
-    [snapshot, locals],
+    () => (snapshot && locals ? buildProjects(snapshot, locals, installed) : []),
+    [snapshot, locals, installed],
   );
   const recent = history?.items ?? [];
   const todayBytes = todayStats?.downloadedBytes ?? 0;
