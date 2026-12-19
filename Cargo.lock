@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "githubsp-core"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "crc32fast",
  "dunce",
@@ -1435,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "githubsp-desktop"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "dunce",
  "githubsp-core",

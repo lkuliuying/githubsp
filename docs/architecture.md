@@ -1,6 +1,6 @@
 # 项目架构与开发历史
 
-本文基于仓库现行主干（源码版本 v0.5.2）维护，覆盖 `core/`、`desktop/`、`integrations/`、`scripts/` 与 `docs/` 的整体分层、运行时结构与模块依赖。
+本文基于仓库现行主干（源码版本 v0.6.0）维护，覆盖 `core/`、`desktop/`、`integrations/`、`scripts/` 与 `docs/` 的整体分层、运行时结构与模块依赖。
 
 - [一、整体架构](#一整体架构)
 - [二、运行时分层](#二运行时分层)
@@ -16,16 +16,16 @@
 flowchart TB
     subgraph ROOT["githubsp/ 仓库根目录"]
         direction TB
-        WS["Cargo.toml<br/>workspace：core + desktop/src-tauri<br/>统一版本 0.5.2"]
+        WS["Cargo.toml<br/>workspace：core + desktop/src-tauri<br/>统一版本 0.6.0"]
 
         subgraph DESKTOP["desktop/ 桌面程序"]
             direction TB
-            FE["src/<br/>React 18 + TypeScript 前端<br/>4 个页面 + 提醒窗"]
-            TAURI["src-tauri/<br/>Tauri 2 外壳：窗口、托盘、命令、<br/>Agent 命名管道、数据位置"]
+            FE["src/<br/>React 18 + TypeScript 前端<br/>5 个页面 + 提醒窗"]
+            TAURI["src-tauri/<br/>Tauri 2 外壳：窗口、托盘、命令、<br/>硬件探测、安装编排、Agent 管道"]
             FECFG["package.json / vite / tailwind<br/>前端构建配置"]
         end
 
-        CORE["core/<br/>Rust 下载核心库<br/>下载引擎、SQLite、线路、关注更新"]
+        CORE["core/<br/>Rust 下载与商店核心库<br/>下载引擎、商店目录、安全解压、安装托管、SQLite"]
         AGENT["integrations/agent-tools/<br/>DSH Harness 插件 + MCP 快照<br/>（后续在独立仓库维护）"]
         SCRIPTS["scripts/<br/>Windows 打包与桌面、MCP、插件验收"]
         DOCS["docs/<br/>使用说明、设计、发布说明、阶段记录"]

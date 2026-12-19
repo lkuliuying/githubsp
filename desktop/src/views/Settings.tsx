@@ -1288,7 +1288,7 @@ export const Settings = memo(function Settings() {
                 <SettingsGroup title="应用">
                   <Preference
                     title="GitHubSP"
-                    description={`版本 ${info?.version ?? "0.5.2"}`}
+                    description={`版本 ${info?.version ?? "0.6.0"}`}
                     keywords="检查应用更新 版本"
                   >
                     <img
